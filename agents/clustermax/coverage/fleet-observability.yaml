@@ -1,0 +1,277 @@
+# Subject coverage for the ClusterMAX tree: one row per check id.
+# status: covered|partial|gap|out-of-scope|unknown; where: evidence (required for covered/partial); issue: tracker id.
+subject: fleet-observability
+description: Fleet Observability GPU Stack (loft-sh/vcluster-stacks, certified-stacks/fleet-observability)
+checks:
+  criteria-monitoring.key-requirements.burn-in-docs:
+    status: gap
+    where: ''
+    issue: ''
+  criteria-monitoring.key-requirements.diagnostic-tools:
+    status: covered
+    where: dcgmi diag through the health-check Jobs; ConfigMaps with the last output lines
+    issue: ''
+  criteria-monitoring.key-requirements.managed-grafana:
+    status: covered
+    where: tenant Grafana from apps/03-kube-prometheus-stack.yaml (Editors) with the ClusterMAX dashboard;
+      fleet Grafana from the host Stack
+    issue: ''
+  criteria-monitoring.key-requirements.performance-tracking:
+    status: partial
+    where: SM active, SM occupancy, tensor pipe panels; nccl bus bandwidth floor
+    issue: ''
+  criteria-monitoring.key-requirements.tflops-tracking:
+    status: covered
+    where: render-dashboards.py TFLOP/s estimate panel (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE times model peak)
+      plus a panel for models missing from the table
+    issue: ''
+  health-checks.1-passive-gpu.dcgm-background:
+    status: partial
+    where: stacktemplate-gpu-cluster.yaml (standalone nvidia-dcgm host engine), apps/04-gpu-rules.yaml
+    issue: ''
+  health-checks.1-passive-gpu.ecc-errors:
+    status: partial
+    where: apps/04-gpu-rules.yaml alerts GpuEccDoubleBitVolatile, GpuEccSingleBitRate; ClusterMAX dashboard
+      ECC panels
+    issue: ENGAPPS-1224
+  health-checks.1-passive-gpu.gpu-fell-off-bus:
+    status: covered
+    where: apps/04-gpu-rules.yaml alert GpuFellOffBus (DCGM_FI_DEV_XID_ERRORS == 79)
+    issue: ''
+  health-checks.2-passive-network.gpu-temperature:
+    status: covered
+    where: apps/04-gpu-rules.yaml alerts GpuTemperatureHigh, GpuMemoryTemperatureHigh; dashboard temperature
+      panels
+    issue: ''
+  health-checks.2-passive-network.link-flaps:
+    status: gap
+    where: ''
+    issue: ENGAPPS-1224
+  health-checks.2-passive-network.pcie-errors:
+    status: covered
+    where: apps/04-gpu-rules.yaml alert GpuPcieReplays; dashboard panel PCIe replays per 10m
+    issue: ''
+  health-checks.3-passive-errors.infiniband-health:
+    status: gap
+    where: ''
+    issue: ENGAPPS-1224
+  health-checks.3-passive-errors.stalled-nccl:
+    status: partial
+    where: apps/04-gpu-rules.yaml alert GpuPossiblyStalled (utilization high, SM and tensor pipe idle,
+      15m)
+    issue: ''
+  health-checks.3-passive-errors.xid-sxid:
+    status: partial
+    where: apps/04-gpu-rules.yaml alert GpuXidError; dashboard panel Last XID error
+    issue: ENGAPPS-1224
+  health-checks.4-active-gpu.dcgm-diag-r3:
+    status: covered
+    where: apps/05-health-checks.yaml check dcgm-diag, parameter diagLevel (default 3)
+    issue: ''
+  health-checks.4-active-gpu.gpu-burn:
+    status: covered
+    where: apps/05-health-checks.yaml check gpu-burn (parameter gpuBurn, off by default)
+    issue: ''
+  health-checks.4-active-gpu.nvbandwidth:
+    status: covered
+    where: apps/05-health-checks.yaml check nvbandwidth (parameter nvbandwidth, off by default)
+    issue: ENGAPPS-1162
+  health-checks.5-active-network.ib-write-bw-pairwise:
+    status: partial
+    where: apps/05-health-checks.yaml check ib-write-bw (loopback smoke test only, off by default)
+    issue: ENGAPPS-1162
+  health-checks.5-active-network.nccl-ib-only:
+    status: gap
+    where: ''
+    issue: ''
+  health-checks.5-active-network.nccl-local:
+    status: covered
+    where: apps/05-health-checks.yaml check nccl (all GPUs on the node, data-checked, optional bus bandwidth
+      floor)
+    issue: ''
+  health-checks.6-active-hardware-ai.megatron-convergence:
+    status: gap
+    where: ''
+    issue: ENGAPPS-1162
+  health-checks.6-active-hardware-ai.tinymeg2:
+    status: gap
+    where: ''
+    issue: ENGAPPS-1162
+  health-checks.7-automation.cordon-drain-repair:
+    status: partial
+    where: apps/05-health-checks.yaml cordonOnFailure (cordon after a failed active check)
+    issue: ''
+  health-checks.7-automation.failure-prediction:
+    status: out-of-scope
+    where: ''
+    issue: ''
+  health-checks.7-automation.nvlink-tracking:
+    status: partial
+    where: stacktemplate-gpu-cluster.yaml DCGM fields NVLink RX/TX bytes and CRC error counters; dashboard
+      NVLink panels
+    issue: ENGAPPS-1224
+  health-checks.7-automation.topology-validation:
+    status: gap
+    where: ''
+    issue: ''
+  health-checks.7-automation.weekly-idle-schedule:
+    status: covered
+    where: apps/05-health-checks.yaml CronJob gpu-healthcheck-weekly (Sunday 03:00), dispatcher skips
+      busy and cordoned nodes
+    issue: ''
+  health-checks.8-general.console-cli-api:
+    status: out-of-scope
+    where: ''
+    issue: ''
+  health-checks.8-general.integration-with-monitoring:
+    status: covered
+    where: apps/03-kube-prometheus-stack.yaml Alertmanager with alertWebhookUrl; health-check results
+      as Job status, node labels and ConfigMaps
+    issue: ''
+  health-checks.8-general.security-fix-process:
+    status: out-of-scope
+    where: ''
+    issue: ''
+  health-checks.8-general.support-24x7:
+    status: out-of-scope
+    where: ''
+    issue: ''
+  monitoring.1-cluster-overview.control-plane-health:
+    status: partial
+    where: collector scrapes the vCluster API server and backing store (vcluster-etcd or vcluster-kine)
+    issue: ''
+  monitoring.1-cluster-overview.counts:
+    status: covered
+    where: kube-state-metrics in monitoring (tenant); collector k8s_* metrics on the fleet Grafana
+    issue: ''
+  monitoring.1-cluster-overview.node-health:
+    status: covered
+    where: apps/04-gpu-rules.yaml GpuNodeNotReady, GpuNodeCordoned; dashboard GPU nodes NotReady table
+    issue: ''
+  monitoring.1-cluster-overview.trends-summaries:
+    status: covered
+    where: Prometheus retention 10d (tenant); fleet Prometheus on the control plane cluster
+    issue: ''
+  monitoring.1-cluster-overview.utilization:
+    status: partial
+    where: node-exporter and cAdvisor through kube-prometheus-stack; collector host metrics on the fleet
+      side
+    issue: ENGAPPS-1160
+  monitoring.1-cluster-overview.workload-stability:
+    status: covered
+    where: kube-prometheus-stack default rules and kube-state-metrics
+    issue: ''
+  monitoring.2-resource-integration.gpu-node-availability:
+    status: covered
+    where: dashboard GPU nodes NotReady table; kube_node_status_capacity nvidia_com_gpu
+    issue: ''
+  monitoring.2-resource-integration.gpu-quotas:
+    status: gap
+    where: ''
+    issue: ''
+  monitoring.2-resource-integration.kubernetes-exporters:
+    status: covered
+    where: apps/03-kube-prometheus-stack.yaml; dcgm-exporter stays in gpu-operator and is scraped by its
+      ServiceMonitor
+    issue: ''
+  monitoring.2-resource-integration.scheduler-contention:
+    status: gap
+    where: ''
+    issue: ENGAPPS-1163
+  monitoring.2-resource-integration.slurm-sacct:
+    status: out-of-scope
+    where: ''
+    issue: ''
+  monitoring.3-monitoring-stack.alerting:
+    status: partial
+    where: Alertmanager per cluster with alertWebhookUrl; Editor-role Grafana
+    issue: ENGAPPS-1158
+  monitoring.3-monitoring-stack.dcgm:
+    status: covered
+    where: 'stacktemplate-gpu-cluster.yaml gpuoperator task: nvidia-dcgm host engine and dcgm-exporter
+      with the ClusterMAX field list'
+    issue: ENGAPPS-1157
+  monitoring.3-monitoring-stack.kube-prometheus-stack:
+    status: covered
+    where: apps/03-kube-prometheus-stack.yaml (parameter tenantMonitoring)
+    issue: ENGAPPS-1164
+  monitoring.3-monitoring-stack.kv-cache:
+    status: out-of-scope
+    where: ''
+    issue: ''
+  monitoring.4-hardware.dmesg-promtail:
+    status: gap
+    where: ''
+    issue: ENGAPPS-1161
+  monitoring.4-hardware.fan-speed:
+    status: out-of-scope
+    where: ''
+    issue: ''
+  monitoring.4-hardware.nvl72:
+    status: gap
+    where: ''
+    issue: ''
+  monitoring.4-hardware.pcie-aer:
+    status: partial
+    where: DCGM_FI_DEV_PCIE_REPLAY_COUNTER alert and panel
+    issue: ''
+  monitoring.4-hardware.power:
+    status: covered
+    where: DCGM_FI_DEV_POWER_USAGE; dashboard Power draw panel
+    issue: ''
+  monitoring.4-hardware.temperatures:
+    status: partial
+    where: DCGM GPU and memory temperature panels and alerts
+    issue: ''
+  monitoring.5-performance.hw-counters-nonroot:
+    status: gap
+    where: ''
+    issue: ENGAPPS-1223
+  monitoring.5-performance.ncu-on-path:
+    status: gap
+    where: ''
+    issue: ENGAPPS-1223
+  monitoring.5-performance.perf-nonroot:
+    status: gap
+    where: ''
+    issue: ''
+  monitoring.6-network.ib-throughput:
+    status: gap
+    where: ''
+    issue: ENGAPPS-1162
+  monitoring.6-network.nvlink-throughput:
+    status: covered
+    where: DCGM_FI_PROF_NVLINK_RX_BYTES and TX; dashboard NVLink panels
+    issue: ''
+  monitoring.6-network.pcie-throughput:
+    status: covered
+    where: DCGM_FI_PROF_PCIE_RX_BYTES and TX; dashboard PCIe panels
+    issue: ''
+  monitoring.7-resource-management.node-availability:
+    status: covered
+    where: dashboard GPU nodes NotReady table; GpuNodeNotReady alert
+    issue: ''
+  monitoring.7-resource-management.scheduler-job-history:
+    status: gap
+    where: ''
+    issue: ENGAPPS-1163
+  monitoring.7-resource-management.user-group-quotas:
+    status: gap
+    where: ''
+    issue: ''
+  monitoring.8-general.console-cli-api:
+    status: out-of-scope
+    where: ''
+    issue: ''
+  monitoring.8-general.integration-with-health-checks:
+    status: covered
+    where: GpuHealthCheckFailed alert from Job status; health-check tables on the ClusterMAX dashboard
+    issue: ''
+  monitoring.8-general.security-fix-process:
+    status: out-of-scope
+    where: ''
+    issue: ''
+  monitoring.8-general.support-24x7:
+    status: out-of-scope
+    where: ''
+    issue: ''
