@@ -48,3 +48,20 @@ before the handoff):
   `no ..._memcpy_ce result in the output` (binary waived the testcase).
 - Probe: `agents/tools/clustermax-run.sh --kubeconfig <cluster> --suite fleet-observability-regression`
   should report `health-checks.4-active-gpu.nvbandwidth` pass with either weekly-run evidence line.
+
+## verifier: nvbandwidth, blocked at apply (2026-11-17)
+
+- Ran: `kubectl diff` of `stacktemplate-gpu-cluster.yaml`, `apps/02-skip-monitoring.yaml` and
+  `apps/05-health-checks.yaml` against the sandbox Platform. Server accepts all three; the diff is
+  only the nvbandwidth additions.
+- Ran: `clustermax-run.sh --suite fleet-observability-regression` on `engapps-1193-gpu`:
+  pass=35 fail=1 skip=0. The failure is `health-checks.4-active-gpu.nvbandwidth`
+  ("CronJob gpu-healthcheck-nvbandwidth missing"), expected until the App is applied.
+- Not done: `kubectl apply` of the three objects (the session's permission mode denied it twice).
+  The user applies them, then the remaining steps are: `stack_wait` on
+  `engapps-1193-gpu-observability-76f6ed`, run the check once with
+  `kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-nvbandwidth nvbw-now`, confirm
+  the Job completes, the ConfigMap `gpu-healthcheck-nvbandwidth-<node>` and node label
+  `fleet-observability.vcluster.com/healthcheck-nvbandwidth=pass` appear, and the suite reaches 36.
+- Inferred, still unverified: nvbandwidth's output contains the two testcase names (the Job's pass
+  marker). The first sandbox run settles it.
