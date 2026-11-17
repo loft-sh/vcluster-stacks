@@ -3,6 +3,12 @@
 File-system-based agents for vcluster-stacks work: an agent is a folder of markdown and small
 scripts, discovered by convention, with no framework. Everything here is reviewable in git.
 
+Delivery note (2026-11-17): this tree is exploratory and does not ship with vcluster-stacks.
+The stack PR carries only `certified-stacks/fleet-observability/` and the `validate.yml`
+static-test step. `agents/` (and the `.gitignore` line for its reports) moves to
+https://github.com/loft-sh/ai-agents in a separate PR; placement there is still undecided. Until
+then, keep committing here on `engapps-1193-clustermax-agents`.
+
 ```
 instructions/   rules every agent follows, and how agents hand work to each other
 skills/         one how-to per file, named by what it does (run-static-tests, run-clustermax-suite)

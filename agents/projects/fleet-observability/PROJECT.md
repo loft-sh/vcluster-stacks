@@ -14,6 +14,7 @@ decisions; this file is the working surface.
 | Started | 2026-10-29, no target date |
 | Slack | project channel C0AS2GWK1JQ |
 | Code | `certified-stacks/fleet-observability` in loft-sh/vcluster-stacks, branch `engapps-1193` |
+| Delivery | Stack PR to loft-sh/vcluster-stacks: the stack directory plus the `validate.yml` step only. `agents/` goes to loft-sh/ai-agents in a separate PR later (worktree branch `engapps-1193-clustermax-agents` until then). |
 | Implementation issue | [ENGAPPS-1193](issues/ENGAPPS-1193.md) Backend Implementation |
 | Split out | [NVSentinel in Cordon Mode](https://linear.app/loft/project/nvsentinel-in-cordon-mode-37f61124b482/overview) (P-ENGAPPS-1543, 2026-11-05) |
 | Related projects | Observability: Alerting, expanded metrics, follow ups. Observability: Tenant Facing Metrics |
