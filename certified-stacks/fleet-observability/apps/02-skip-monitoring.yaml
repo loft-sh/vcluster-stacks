@@ -55,6 +55,9 @@ spec:
     - variable: ibWriteBw
       label: Ignored
       type: string
+    - variable: nvbandwidth
+      label: Ignored
+      type: string
     - variable: cordonOnFailure
       label: Ignored
       type: string

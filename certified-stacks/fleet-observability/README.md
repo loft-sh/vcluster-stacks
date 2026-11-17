@@ -106,7 +106,7 @@ GPU variant only:
 | `healthChecks` | `true` | Weekly active health checks on idle GPU nodes. |
 | `healthCheckSchedule` | `0 3 * * 0` | Cron schedule, Sunday 03:00 by default. |
 | `diagLevel` | `3` | `dcgmi diag` level (1 to 4). |
-| `ncclTests`, `gpuBurn`, `ibWriteBw` | `true`, `false`, `false` | Which checks run besides `dcgmi diag`. |
+| `ncclTests`, `gpuBurn`, `ibWriteBw`, `nvbandwidth` | `true`, `false`, `false`, `false` | Which checks run besides `dcgmi diag`. |
 | `cordonOnFailure` | `true` | Cordon and label a node that fails a check. Off records the result only. |
 | `ncclMinBusBandwidth` | `0` | The nccl check fails below this average bus bandwidth in GB/s; 0 disables it. |
 
@@ -276,9 +276,10 @@ With `healthChecks` on (the default), the GPU Stack installs the CronJob `gpu-he
 | `dcgm-diag` | on | `nvcr.io/nvidia/cloud-native/dcgm` (NVIDIA) | `dcgmi diag -r <diagLevel>` exit 0, run against the image's own host engine, privileged like the operator's DCGM DaemonSet. |
 | `nccl` | on | `ghcr.io/coreweave/nccl-tests` (CUDA 12.2 build, runs on driver 535 and newer) | `all_reduce_perf` over every GPU on the node, data-checked, exits 0; with `ncclMinBusBandwidth` set, also meets that bus bandwidth. |
 | `gpu-burn` | off | `docker.io/oguzpastirmaci/gpu-burn` (community) | 300 s with tensor cores and no `FAULTY` in the output. |
+| `nvbandwidth` | off | `ghcr.io/slapshin/nvbw` (community build of NVIDIA/nvbandwidth on CUDA 12.8, runs on driver 570 and newer) | `nvbandwidth -t host_to_device_memcpy_ce device_to_host_memcpy_ce` exits 0 and prints a copy-engine bandwidth result for both directions on the node's GPUs. A single-node PCIe check; set `nvbandwidthImage` to run your own build. |
 | `ib-write-bw` | off | perftest in the nccl-tests image | Loopback `ib_write_bw` on the node's RDMA device. A smoke test, not the pairwise two-node test ClusterMAX names. |
 
-Results surface three ways: a node label `fleet-observability.vcluster.com/healthcheck-<check>` (`pass`, `fail`, `skipped-busy`, `skipped-cordoned`) with a timestamp annotation, a ConfigMap `gpu-healthcheck-<check>-<node>` in `monitoring` with the last 40 lines of output, and the Jobs themselves, which kube-state-metrics exports to the tenant Prometheus (`kube_job_status_failed`, alert `GpuHealthCheckFailed`) and the collector exports to the fleet (`k8s_job_failed_pods`, the ClusterMAX dashboard's health-check tables). With `cordonOnFailure` on (the default), a failed node is also cordoned and labeled `k8saas.nvidia.com/cordon-by=fleet-observability-healthcheck` with the check as `cordon-reason`, the keys NVIDIA's node tooling uses, so operators can tell this cordon from others; uncordon it after repair. Run everything now with `kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-weekly run-now`, or one check with `--from=cronjob/gpu-healthcheck-<check>` (those four CronJobs are suspended templates).
+Results surface three ways: a node label `fleet-observability.vcluster.com/healthcheck-<check>` (`pass`, `fail`, `skipped-busy`, `skipped-cordoned`) with a timestamp annotation, a ConfigMap `gpu-healthcheck-<check>-<node>` in `monitoring` with the last 40 lines of output, and the Jobs themselves, which kube-state-metrics exports to the tenant Prometheus (`kube_job_status_failed`, alert `GpuHealthCheckFailed`) and the collector exports to the fleet (`k8s_job_failed_pods`, the ClusterMAX dashboard's health-check tables). With `cordonOnFailure` on (the default), a failed node is also cordoned and labeled `k8saas.nvidia.com/cordon-by=fleet-observability-healthcheck` with the check as `cordon-reason`, the keys NVIDIA's node tooling uses, so operators can tell this cordon from others; uncordon it after repair. Run everything now with `kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-weekly run-now`, or one check with `--from=cronjob/gpu-healthcheck-<check>` (those five CronJobs are suspended templates).
 
 ## ClusterMAX coverage
 
@@ -288,11 +289,11 @@ Results surface three ways: a node label `fleet-observability.vcluster.com/healt
 | `DCGM_FI_PROF_SM_ACTIVE`, `DCGM_FI_PROF_SM_OCCUPANCY`, `DCGM_FI_PROF_PIPE_TENSOR_ACTIVE`, `DCGM_FI_DEV_PCIE_REPLAY_COUNTER`, `DCGM_FI_DEV_ECC_SBE_VOL_TOTAL`, ECC DBE, NVLink RX/TX | the inline GPU Operator task's field list; panels on the ClusterMAX dashboard |
 | TFLOP/s estimate | the dashboard's first panel: `DCGM_FI_PROF_PIPE_TENSOR_ACTIVE` times the model's peak dense FP16/BF16 tensor TFLOPS (table in `render-dashboards.py`); a second panel lists GPU models missing from the table |
 | Integrated alerting | Alertmanager with `alertWebhookUrl`, the GPU PrometheusRule, Editor-role Grafana |
-| Weekly active checks on idle nodes (`dcgmi diag -r 3`, nccl-tests, gpu-burn) | `healthChecks` |
+| Weekly active checks on idle nodes (`dcgmi diag -r 3`, nccl-tests, gpu-burn, nvbandwidth) | `healthChecks` |
 | Automated cordon on failure | `cordonOnFailure` for active checks, on by default. Cordon on passive faults is not part of this Stack (see Known limitations) |
 | Passive checks: XID 79, ECC, PCIe, thermals, stalled jobs | the PrometheusRule |
 
-Not covered by this Stack: pairwise `ib_write_bw` across nodes, nvbandwidth, TinyMeg2 and Megatron runs, dmesg and syslog shipping, fleet-level alerting, automatic cordon on passive GPU faults, and automated drain or replace. See Engineering handover.
+Not covered by this Stack: pairwise `ib_write_bw` across nodes, TinyMeg2 and Megatron runs, dmesg and syslog shipping, fleet-level alerting, automatic cordon on passive GPU faults, and automated drain or replace. See Engineering handover.
 
 ## Upgrade
 
@@ -319,7 +320,7 @@ Open questions for the Platform and vCluster teams, found while building and tes
 - **Collector behavior.** kubelet and cAdvisor scrapes fail on shared-node clusters, and collectors keep a stale gateway endpoint and CA after a Secret refresh until restarted. A shared-node collector also cannot reach a `ClusterIP` connector without the template's DNS mapping; the delivered endpoint could instead be an address the cluster can resolve.
 - **Integrations by default.** Observability and Argo CD still have to be switched on in every cluster template. With a fleet default connector present, Platform could enable `integrations.observability` for new clusters (and the project could carry `deploy.stacks` defaults), leaving operators nothing to add to their templates.
 - **Run:ai collision.** The certified Run:ai Stack also installs kube-prometheus-stack into `monitoring`; a cluster running both needs one Platform-owned monitoring task.
-- **Health checks that need more than a Stack.** Pairwise `ib_write_bw` across nodes, nvbandwidth, TinyMeg2 and Megatron convergence, dmesg and syslog shipping (Promtail), and a results exporter instead of Job status.
+- **Health checks that need more than a Stack.** Pairwise `ib_write_bw` across nodes, TinyMeg2 and Megatron convergence, dmesg and syslog shipping (Promtail), and a results exporter instead of Job status.
 
 ## Known limitations
 
@@ -334,7 +335,7 @@ Open questions for the Platform and vCluster teams, found while building and tes
 - **Delivery to a cluster created before the host Stack takes up to ten minutes.** The cluster's delivery loop backs off to its ten-minute interval after Platform refuses a connector that does not exist yet. The collector StackInstance can report Degraded on its task deadline meanwhile; it returns to Healthy on its own once the Secret arrives and the collector pods start (observed: Secret delivered about five minutes after the gateway came up, StackInstance Healthy about seven minutes later).
 - **kubelet and cAdvisor scrapes fail on shared-node clusters.** The bundled collector's per-node jobs target the node by name on port 10250, and a shared-node cluster cannot resolve the control plane cluster's node names. Node-level CPU, memory and filesystem still arrive through the collector's host metrics preset. The `vcluster-etcd` job also logs scrape failures on clusters that do not use etcd as the backing store; the `vcluster-kine` job covers them. Both are bundled-template behaviors, not Stack parameters.
 - **Tenant monitoring is per cluster and sized small.** Prometheus requests 100m CPU and 512Mi, Grafana 50m and 128Mi, retention 10 days. A GPU cluster running the Run:ai Stack gets a second kube-prometheus-stack in the same namespace; turn `tenantMonitoring` off there.
-- **The health-check images are pinned, two of them community-maintained.** `dcgmi diag` uses NVIDIA's DCGM image; nccl-tests and perftest come from CoreWeave's public image; gpu-burn from oguzpastirmaci/gpu-burn. All are App parameters for operators with their own registry.
+- **The health-check images are pinned, three of them community-maintained.** `dcgmi diag` uses NVIDIA's DCGM image; nccl-tests and perftest come from CoreWeave's public image; gpu-burn from oguzpastirmaci/gpu-burn; nvbandwidth from slapshin/nvbw, a build of NVIDIA/nvbandwidth, because NVIDIA publishes no nvbandwidth image. All are App parameters for operators with their own registry.
 - **No automatic cordon on passive GPU faults.** The Stack alerts on XID, ECC, PCIe and thermal signals and cordons only nodes that fail an active check. NVSentinel, which cordons a node on a detected fault, is a separate project and is not installed by this Stack.
 - **dcgm-exporter does not reload its field list.** Changing the DCGM field list on a running cluster updates the ConfigMap but the exporter keeps the old set until its DaemonSet is restarted: `kubectl -n gpu-operator rollout restart daemonset/nvidia-dcgm-exporter`. New installs are unaffected.
 - **dcgm-exporter and gpud report the same GPUs** under different metric families. Use one family per query.

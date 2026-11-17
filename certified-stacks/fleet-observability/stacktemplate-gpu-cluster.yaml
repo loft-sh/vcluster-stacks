@@ -13,8 +13,8 @@
 # templateRef at a do-nothing App in the same namespace (the certified Run:ai pattern):
 #   tenantMonitoring  kube-prometheus-stack in `monitoring` (Prometheus, Alertmanager, Grafana
 #                     with Editors, node-exporter, kube-state-metrics) and the GPU alert rules
-#   healthChecks      weekly dcgmi diag and nccl-tests on idle GPU nodes (gpu-burn and
-#                     ib_write_bw behind their own switches), record only unless cordonOnFailure
+#   healthChecks      weekly dcgmi diag and nccl-tests on idle GPU nodes (gpu-burn, ib_write_bw
+#                     and nvbandwidth behind their own switches), record only unless cordonOnFailure
 #
 # Every GPU component stays in its default namespace: the bundled collector scrapes
 # gpu-operator and fleet-intelligence by name, and the evaluator looks in monitoring.
@@ -139,6 +139,12 @@ spec:
     - variable: ibWriteBw
       label: Run ib_write_bw
       description: Loopback smoke test only; needs an RDMA NIC. Not the pairwise two-node test.
+      type: boolean
+      defaultValue: "false"
+      section: Health Checks
+    - variable: nvbandwidth
+      label: Run nvbandwidth
+      description: Host-to-device and device-to-host copy-engine bandwidth on every GPU (PCIe validation). Community image on CUDA 12.8; needs driver 570 or newer.
       type: boolean
       defaultValue: "false"
       section: Health Checks
@@ -437,6 +443,7 @@ spec:
           ncclTests: '{{ .Values.ncclTests | toString }}'
           gpuBurn: '{{ .Values.gpuBurn | toString }}'
           ibWriteBw: '{{ .Values.ibWriteBw | toString }}'
+          nvbandwidth: '{{ .Values.nvbandwidth | toString }}'
           cordonOnFailure: '{{ .Values.cordonOnFailure | toString }}'
           ncclMinBusBandwidth: '{{ .Values.ncclMinBusBandwidth }}'
           jobTimeoutMinutes: "45"

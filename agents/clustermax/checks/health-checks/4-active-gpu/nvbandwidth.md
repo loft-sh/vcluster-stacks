@@ -10,8 +10,8 @@ criteria: [monitoring.health-checks.active]
 probe: probes/health-checks/4-active-gpu/nvbandwidth.sh
 coverage:
   fleet-observability:
-    status: gap
-    where: ""
+    status: covered
+    where: "apps/05-health-checks.yaml check nvbandwidth (parameter nvbandwidth, off by default)"
     issue: "ENGAPPS-1162"
 ---
 
@@ -23,8 +23,20 @@ coverage:
 
 ## Our pass definition
 
-Not defined yet. Write it when the gap is picked up.
+apps/05-health-checks.yaml check nvbandwidth (parameter nvbandwidth, off by default). The
+dispatcher runs one Job per idle GPU node that requests the node's whole GPU capacity and runs
+`nvbandwidth -t host_to_device_memcpy_ce device_to_host_memcpy_ce`. The node passes when the
+binary exits 0 and its output names both testcases (the copy-engine bandwidth result in each
+direction); exit 0 alone is not enough, because nvbandwidth waives a testcase it cannot run.
+Result: node label `fleet-observability.vcluster.com/healthcheck-nvbandwidth`, ConfigMap
+`gpu-healthcheck-nvbandwidth-<node>` in `monitoring`, and the Job's status. The probe checks the
+CronJob `gpu-healthcheck-nvbandwidth` exists and reports whether the weekly run includes it.
 
 ## Notes
 
-None.
+Off by default (`nvbandwidth: "false"` on the GPU Stack and the App); the weekly CronJob only
+runs it when the switch is on. Single-node check: host-to-device and device-to-host copy-engine
+copies on each GPU, no device-to-device or NVLink testcases. NVIDIA publishes no nvbandwidth
+image, so the default `nvbandwidthImage` is the community build `ghcr.io/slapshin/nvbw:cuda-12.8.1`
+(nvidia/cuda 12.8.1 devel, NVIDIA/nvbandwidth built from source), which needs driver 570 or
+newer; operators with their own build set the image parameter. Linear: ENGAPPS-1162, item 2.

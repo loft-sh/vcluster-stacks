@@ -22,6 +22,9 @@
 #                exits 0, so the wrapper greps. Off by default.
 #   ib-write-bw  ib_write_bw loopback smoke test (perftest in CoreWeave's image). Off by default:
 #                it needs an RDMA NIC and is not the pairwise two-node test ClusterMAX names.
+#   nvbandwidth  NVIDIA nvbandwidth host-to-device and device-to-host copy-engine bandwidth on
+#                every GPU, the PCIe validation ClusterMAX names (community image built from
+#                NVIDIA/nvbandwidth; NVIDIA publishes none). Off by default.
 #
 # Run every enabled check now: kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-weekly run-now
 # Run one check now:           kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-dcgm-diag diag-now
@@ -37,7 +40,7 @@ metadata:
     vcluster.com/certified: "true"
 spec:
   displayName: Fleet Observability - Active GPU Health Checks
-  description: Weekly dcgmi diag and nccl-tests on idle GPU nodes (gpu-burn and ib_write_bw optional), recorded as node labels, ConfigMaps and Job status, with optional cordon on failure.
+  description: Weekly dcgmi diag and nccl-tests on idle GPU nodes (gpu-burn, ib_write_bw and nvbandwidth optional), recorded as node labels, ConfigMaps and Job status, with optional cordon on failure.
   defaultNamespace: monitoring
   parameters:
     - variable: healthCheckSchedule
@@ -60,6 +63,10 @@ spec:
       defaultValue: "false"
     - variable: ibWriteBw
       label: Run ib_write_bw
+      type: boolean
+      defaultValue: "false"
+    - variable: nvbandwidth
+      label: Run nvbandwidth
       type: boolean
       defaultValue: "false"
     - variable: cordonOnFailure
@@ -90,6 +97,11 @@ spec:
       label: gpu-burn image
       type: string
       defaultValue: docker.io/oguzpastirmaci/gpu-burn:cuda11.8.0
+    - variable: nvbandwidthImage
+      label: nvbandwidth image
+      description: Must carry the nvbandwidth binary. The default is a community build of NVIDIA/nvbandwidth on CUDA 12.8, which needs driver 570 or newer.
+      type: string
+      defaultValue: ghcr.io/slapshin/nvbw:cuda-12.8.1
   config:
     manifests: |-
       {{- $schedule := .Values.healthCheckSchedule | default "0 3 * * 0" }}
@@ -374,11 +386,55 @@ spec:
                     resources:
                       limits:
                         nvidia.com/gpu: __GPUS__
+        job-nvbandwidth.yaml: |
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: __JOB__
+            namespace: {{ .Release.Namespace }}
+            labels:
+              fleet-observability.vcluster.com/healthcheck: nvbandwidth
+          spec:
+            backoffLimit: 0
+            ttlSecondsAfterFinished: 604800
+            activeDeadlineSeconds: {{ mul $timeout 60 }}
+            template:
+              metadata:
+                labels:
+                  fleet-observability.vcluster.com/healthcheck: nvbandwidth
+              spec:
+                restartPolicy: Never
+                nodeName: __NODE__
+                tolerations:
+                  - operator: Exists
+                containers:
+                  - name: nvbandwidth
+                    image: {{ .Values.nvbandwidthImage | default "ghcr.io/slapshin/nvbw:cuda-12.8.1" | quote }}
+                    command: ["bash", "-c"]
+                    args:
+                      - |
+                        set -o pipefail
+                        # The image's entrypoint is ./nvbandwidth in /opt/nvbandwidth; the wrapper
+                        # runs it the same way so the output can be kept and checked, as gpu-burn's is.
+                        bin=$(command -v nvbandwidth || ls /opt/nvbandwidth/nvbandwidth 2>/dev/null | head -1)
+                        [ -n "$bin" ] || { echo "nvbandwidth not found in image"; exit 2; }
+                        cd "$(dirname "$bin")"
+                        ./nvbandwidth -t host_to_device_memcpy_ce device_to_host_memcpy_ce 2>&1 | tee /tmp/nvbandwidth.log
+                        rc=$?
+                        [ "$rc" -eq 0 ] || { echo "nvbandwidth exited $rc"; exit "$rc"; }
+                        # Pass needs the copy-engine bandwidth table for both directions, not just exit 0:
+                        # nvbandwidth waives a testcase it cannot run and still exits 0.
+                        grep -q host_to_device_memcpy_ce /tmp/nvbandwidth.log || { echo "no host_to_device_memcpy_ce result in the output"; exit 1; }
+                        grep -q device_to_host_memcpy_ce /tmp/nvbandwidth.log || { echo "no device_to_host_memcpy_ce result in the output"; exit 1; }
+                    resources:
+                      limits:
+                        nvidia.com/gpu: __GPUS__
       {{- $enabled := list "dcgm-diag" }}
       {{- if eq (toString (.Values.ncclTests | default "true")) "true" }}{{ $enabled = append $enabled "nccl" }}{{ end }}
       {{- if eq (toString (.Values.gpuBurn | default "false")) "true" }}{{ $enabled = append $enabled "gpu-burn" }}{{ end }}
       {{- if eq (toString (.Values.ibWriteBw | default "false")) "true" }}{{ $enabled = append $enabled "ib-write-bw" }}{{ end }}
-      {{- range $name, $checks := dict "weekly" $enabled "dcgm-diag" (list "dcgm-diag") "nccl" (list "nccl") "gpu-burn" (list "gpu-burn") "ib-write-bw" (list "ib-write-bw") }}
+      {{- if eq (toString (.Values.nvbandwidth | default "false")) "true" }}{{ $enabled = append $enabled "nvbandwidth" }}{{ end }}
+      {{- range $name, $checks := dict "weekly" $enabled "dcgm-diag" (list "dcgm-diag") "nccl" (list "nccl") "gpu-burn" (list "gpu-burn") "ib-write-bw" (list "ib-write-bw") "nvbandwidth" (list "nvbandwidth") }}
       ---
       # gpu-healthcheck-weekly runs the enabled checks in sequence on the schedule. The others are
       # suspended templates for `kubectl create job --from=cronjob/gpu-healthcheck-<check>`.

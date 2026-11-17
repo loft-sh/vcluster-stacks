@@ -11,6 +11,7 @@ checks:
   - health-checks.3-passive-errors.stalled-nccl
   - health-checks.4-active-gpu.dcgm-diag-r3
   - health-checks.4-active-gpu.gpu-burn
+  - health-checks.4-active-gpu.nvbandwidth
   - health-checks.5-active-network.nccl-local
   - health-checks.5-active-network.ib-write-bw-pairwise
   - health-checks.7-automation.weekly-idle-schedule

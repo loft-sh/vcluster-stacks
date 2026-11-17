@@ -590,15 +590,15 @@ if sys.argv[2] == "fleet-observability-gpu-rules":
         _json.loads(body)
 if sys.argv[2] == "fleet-observability-health-checks":
     cron = [d for d in docs if d.get("kind") == "CronJob"]
-    if {c["metadata"]["name"] for c in cron} != {"gpu-healthcheck-weekly", "gpu-healthcheck-dcgm-diag", "gpu-healthcheck-nccl", "gpu-healthcheck-gpu-burn", "gpu-healthcheck-ib-write-bw"}:
-        print(f"FAIL App {sys.argv[2]}: expected the weekly and four per-check CronJobs, found {[c['metadata']['name'] for c in cron]}", file=sys.stderr)
+    if {c["metadata"]["name"] for c in cron} != {"gpu-healthcheck-weekly", "gpu-healthcheck-dcgm-diag", "gpu-healthcheck-nccl", "gpu-healthcheck-gpu-burn", "gpu-healthcheck-ib-write-bw", "gpu-healthcheck-nvbandwidth"}:
+        print(f"FAIL App {sys.argv[2]}: expected the weekly and five per-check CronJobs, found {[c['metadata']['name'] for c in cron]}", file=sys.stderr)
         sys.exit(1)
     weekly = next(c for c in cron if c["metadata"]["name"] == "gpu-healthcheck-weekly")
     if weekly["spec"].get("suspend") or any(c["spec"].get("suspend") is not True for c in cron if c is not weekly):
         print(f"FAIL App {sys.argv[2]}: only gpu-healthcheck-weekly may be unsuspended", file=sys.stderr)
         sys.exit(1)
     runner = next(d for d in docs if d.get("kind") == "ConfigMap" and d["metadata"]["name"] == "gpu-healthcheck-runner")
-    for key in ("run.sh", "job-dcgm-diag.yaml", "job-nccl.yaml", "job-gpu-burn.yaml", "job-ib-write-bw.yaml"):
+    for key in ("run.sh", "job-dcgm-diag.yaml", "job-nccl.yaml", "job-gpu-burn.yaml", "job-ib-write-bw.yaml", "job-nvbandwidth.yaml"):
         if key not in runner["data"]:
             print(f"FAIL App {sys.argv[2]}: runner ConfigMap lacks {key}", file=sys.stderr); sys.exit(1)
         if key.endswith(".yaml"):
