@@ -422,10 +422,13 @@ spec:
                         ./nvbandwidth -t host_to_device_memcpy_ce device_to_host_memcpy_ce 2>&1 | tee /tmp/nvbandwidth.log
                         rc=$?
                         [ "$rc" -eq 0 ] || { echo "nvbandwidth exited $rc"; exit "$rc"; }
-                        # Pass needs the copy-engine bandwidth table for both directions, not just exit 0:
-                        # nvbandwidth waives a testcase it cannot run and still exits 0.
-                        grep -q host_to_device_memcpy_ce /tmp/nvbandwidth.log || { echo "no host_to_device_memcpy_ce result in the output"; exit 1; }
-                        grep -q device_to_host_memcpy_ce /tmp/nvbandwidth.log || { echo "no device_to_host_memcpy_ce result in the output"; exit 1; }
+                        # nvbandwidth exits 0 whether a testcase ran, was waived ("Waived <name>: reason")
+                        # or failed mid-run ("ERROR: ..."), so exit 0 is not a pass. A testcase that ran
+                        # ends with "SUM <name> <GB/s>" (NVIDIA/nvbandwidth output.cpp); require that
+                        # line for both directions and no ERROR line.
+                        if grep -q '^ERROR' /tmp/nvbandwidth.log; then echo "nvbandwidth reported an error"; exit 1; fi
+                        grep -q '^SUM host_to_device_memcpy_ce ' /tmp/nvbandwidth.log || { echo "no host_to_device_memcpy_ce result (waived or missing)"; exit 1; }
+                        grep -q '^SUM device_to_host_memcpy_ce ' /tmp/nvbandwidth.log || { echo "no device_to_host_memcpy_ce result (waived or missing)"; exit 1; }
                     resources:
                       limits:
                         nvidia.com/gpu: __GPUS__

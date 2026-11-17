@@ -26,8 +26,10 @@ coverage:
 apps/05-health-checks.yaml check nvbandwidth (parameter nvbandwidth, off by default). The
 dispatcher runs one Job per idle GPU node that requests the node's whole GPU capacity and runs
 `nvbandwidth -t host_to_device_memcpy_ce device_to_host_memcpy_ce`. The node passes when the
-binary exits 0 and its output names both testcases (the copy-engine bandwidth result in each
-direction); exit 0 alone is not enough, because nvbandwidth waives a testcase it cannot run.
+binary exits 0, the output has no `ERROR` line, and it has a `SUM <testcase> <GB/s>` line for both
+testcases. Exit 0 alone is not enough: nvbandwidth exits 0 after a waived testcase
+(`Waived <name>: reason`) and after a mid-run error (`ERROR: ...`), read from NVIDIA/nvbandwidth
+`nvbandwidth.cpp` and `output.cpp` on 2026-11-17.
 Result: node label `fleet-observability.vcluster.com/healthcheck-nvbandwidth`, ConfigMap
 `gpu-healthcheck-nvbandwidth-<node>` in `monitoring`, and the Job's status. The probe checks the
 CronJob `gpu-healthcheck-nvbandwidth` exists and reports whether the weekly run includes it.

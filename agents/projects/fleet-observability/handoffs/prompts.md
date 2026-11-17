@@ -65,3 +65,27 @@ before the handoff):
   `fleet-observability.vcluster.com/healthcheck-nvbandwidth=pass` appear, and the suite reaches 36.
 - Inferred, still unverified: nvbandwidth's output contains the two testcase names (the Job's pass
   marker). The first sandbox run settles it.
+
+## verifier: nvbandwidth without a GPU node (2026-11-17, later)
+
+The Shadeform H100 expired and no replacement GPU was available, so this pass covers what
+needs no GPU.
+
+- Ran (cluster, no nodes): CronJob `gpu-healthcheck-nvbandwidth` exists in `monitoring`,
+  suspended, command `run.sh nvbandwidth`; the weekly command is `dcgm-diag nccl` (switch off);
+  the runner ConfigMap carries the job template with the image. Stale node
+  `sf-216-81-248-173` deleted.
+- Ran (suite): pass=17 fail=19. The nvbandwidth probe passes (object-level). The 19 failures are
+  every Prometheus-backed probe, because no pod can run without a node. Not a regression.
+- Ran (local docker, no GPU): `ghcr.io/slapshin/nvbw:cuda-12.8.1` pulls (amd64), has
+  `/opt/nvbandwidth/nvbandwidth`, not on PATH (the wrapper handles both), links `libnvidia-ml.so.1`
+  from the host driver as DCGM and gpu-burn do.
+- Read (NVIDIA/nvbandwidth `nvbandwidth.cpp`, `output.cpp`, binary strings): a testcase prints
+  `Running <name>.`, the `memcpy CE ...` table and `SUM <name> <GB/s>`; a waived one prints
+  `Waived <name>: reason`; a failed run prints `ERROR: ...`; `main` returns 0 in all three cases.
+  The author's marker (bare testcase name) would have passed a waived testcase. Fixed: the Job now
+  fails on any `^ERROR` line and requires `^SUM <name> ` for both testcases. Check file and README
+  wording updated; static tests, lint and coverage check exit 0.
+- Not done, needs a GPU node: run the Job once, see the ConfigMap and the node label, suite at 36.
+- Needs a Platform apply by the user: the health-checks App on the sandbox still holds the old
+  marker; re-apply `apps/05-health-checks.yaml` before the first GPU run.
