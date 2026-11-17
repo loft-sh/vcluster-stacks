@@ -1,0 +1,691 @@
+{
+  "uid": "vcluster-clustermax-tenant",
+  "title": "ClusterMAX GPU Monitoring",
+  "tags": [
+    "fleet-observability",
+    "clustermax",
+    "gpu"
+  ],
+  "editable": true,
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "1m",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "type": "datasource",
+        "query": "prometheus",
+        "label": "Datasource",
+        "hide": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "TFLOP/s estimate per GPU",
+      "description": "DCGM_FI_PROF_PIPE_TENSOR_ACTIVE multiplied by the GPU model's peak dense FP16/BF16 tensor TFLOPS (H100 SXM 989, H100 PCIe 756, H200 989, A100 312, L40S 362, L4 121, A10 125, B200 2250, GB200 2500). Rough, as ClusterMAX notes; not MFU.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]H100.*(SXM|HBM3).*\"}) * 989\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]H100.*NVL.*\"}) * 835\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]H100.*PCIe.*\"}) * 756\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]H200.*\"}) * 989\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]A100.*\"}) * 312\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]L40S.*\"}) * 362\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]L4\"}) * 121\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]A10\"}) * 125\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]GB200.*\"}) * 2500\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]B200.*\"}) * 2250",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 1,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "GPUs with no TFLOPS reference",
+      "description": "GPU models missing from the peak table. Add them to render-dashboards.py.",
+      "targets": [
+        {
+          "expr": "count by (Hostname, gpu, modelName) (DCGM_FI_DEV_GPU_TEMP{modelName!~\"NVIDIA[ -]H100.*(SXM|HBM3).*|NVIDIA[ -]H100.*NVL.*|NVIDIA[ -]H100.*PCIe.*|NVIDIA[ -]H200.*|NVIDIA[ -]A100.*|NVIDIA[ -]L40S.*|NVIDIA[ -]L4|NVIDIA[ -]A10|NVIDIA[ -]GB200.*|NVIDIA[ -]B200.*\"})",
+          "legendFormat": "{{modelName}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "id": 2,
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "SM active (DCGM_FI_PROF_SM_ACTIVE)",
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        }
+      },
+      "targets": [
+        {
+          "expr": "DCGM_FI_PROF_SM_ACTIVE",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 3,
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "SM occupancy (DCGM_FI_PROF_SM_OCCUPANCY)",
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        }
+      },
+      "targets": [
+        {
+          "expr": "DCGM_FI_PROF_SM_OCCUPANCY",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 4,
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Tensor pipe active (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE)",
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        }
+      },
+      "targets": [
+        {
+          "expr": "DCGM_FI_PROF_PIPE_TENSOR_ACTIVE",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 5,
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "GPU utilization",
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        }
+      },
+      "targets": [
+        {
+          "expr": "DCGM_FI_DEV_GPU_UTIL",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 6,
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "ECC single-bit volatile errors (1h)",
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        }
+      },
+      "targets": [
+        {
+          "expr": "increase(DCGM_FI_DEV_ECC_SBE_VOL_TOTAL[1h])",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 7,
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "ECC double-bit volatile errors (1h)",
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        }
+      },
+      "targets": [
+        {
+          "expr": "increase(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL[1h])",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 8,
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "PCIe replays per 10m",
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        }
+      },
+      "targets": [
+        {
+          "expr": "increase(DCGM_FI_DEV_PCIE_REPLAY_COUNTER[10m])",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 9,
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Last XID error",
+      "description": "79 means the GPU fell off the bus.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        }
+      },
+      "targets": [
+        {
+          "expr": "DCGM_FI_DEV_XID_ERRORS",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 10,
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "NVLink RX bytes/s",
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps"
+        }
+      },
+      "targets": [
+        {
+          "expr": "DCGM_FI_PROF_NVLINK_RX_BYTES",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 11,
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "NVLink TX bytes/s",
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps"
+        }
+      },
+      "targets": [
+        {
+          "expr": "DCGM_FI_PROF_NVLINK_TX_BYTES",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 12,
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "PCIe RX bytes/s",
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps"
+        }
+      },
+      "targets": [
+        {
+          "expr": "DCGM_FI_PROF_PCIE_RX_BYTES",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 13,
+      "gridPos": {
+        "x": 12,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "PCIe TX bytes/s",
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps"
+        }
+      },
+      "targets": [
+        {
+          "expr": "DCGM_FI_PROF_PCIE_TX_BYTES",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 14,
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "GPU temperature",
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius"
+        }
+      },
+      "targets": [
+        {
+          "expr": "DCGM_FI_DEV_GPU_TEMP",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 15,
+      "gridPos": {
+        "x": 12,
+        "y": 56,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "GPU memory temperature",
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius"
+        }
+      },
+      "targets": [
+        {
+          "expr": "DCGM_FI_DEV_MEMORY_TEMP",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 16,
+      "gridPos": {
+        "x": 0,
+        "y": 64,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Power draw",
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt"
+        }
+      },
+      "targets": [
+        {
+          "expr": "DCGM_FI_DEV_POWER_USAGE",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 17,
+      "gridPos": {
+        "x": 12,
+        "y": 64,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Framebuffer used",
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "mbytes"
+        }
+      },
+      "targets": [
+        {
+          "expr": "DCGM_FI_DEV_FB_USED",
+          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 18,
+      "gridPos": {
+        "x": 0,
+        "y": 72,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "table",
+      "title": "Active health checks: failed runs",
+      "description": "Jobs named gpu-healthcheck-* with a failed pod. Details are in the gpu-healthcheck-* ConfigMaps of the monitoring namespace.",
+      "targets": [
+        {
+          "expr": "max by (job_name) (kube_job_status_failed{job_name=~\"gpu-healthcheck-.*\"})",
+          "format": "table",
+          "instant": true,
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 19,
+      "gridPos": {
+        "x": 0,
+        "y": 80,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "table",
+      "title": "Active health checks: successful runs",
+      "targets": [
+        {
+          "expr": "max by (job_name) (kube_job_status_succeeded{job_name=~\"gpu-healthcheck-.*\"})",
+          "format": "table",
+          "instant": true,
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 20,
+      "gridPos": {
+        "x": 0,
+        "y": 88,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    },
+    {
+      "type": "table",
+      "title": "GPU nodes NotReady",
+      "targets": [
+        {
+          "expr": "max by (node) (kube_node_status_condition{condition=\"Ready\", status=\"true\"} == 0 and on (node) kube_node_status_capacity{resource=\"nvidia_com_gpu\"} > 0)",
+          "format": "table",
+          "instant": true,
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "id": 21,
+      "gridPos": {
+        "x": 0,
+        "y": 96,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      }
+    }
+  ],
+  "description": "Fields and checks the ClusterMAX monitoring criteria name, from dcgm-exporter and the active health-check Jobs. Shipped by the Fleet Observability certified Stack."
+}

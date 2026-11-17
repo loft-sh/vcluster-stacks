@@ -39,3 +39,6 @@ graphify-out
 .pi-subagents
 issues
 scripts
+
+# Agent run output (suite reports against a sandbox)
+agents/projects/*/reports/

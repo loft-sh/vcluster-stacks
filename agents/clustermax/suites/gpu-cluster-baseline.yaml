@@ -1,0 +1,10 @@
+# What any GPU cluster stack should pass regardless of which stack installed monitoring:
+# the evaluator's first look (monitoring namespace, DCGM, node health, GPU temperature).
+name: gpu-cluster-baseline
+checks:
+  - monitoring.3-monitoring-stack.kube-prometheus-stack
+  - monitoring.3-monitoring-stack.dcgm
+  - monitoring.2-resource-integration.kubernetes-exporters
+  - monitoring.1-cluster-overview.node-health
+  - health-checks.2-passive-network.gpu-temperature
+  - health-checks.1-passive-gpu.gpu-fell-off-bus

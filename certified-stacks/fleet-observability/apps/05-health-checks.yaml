@@ -1,0 +1,449 @@
+# Active GPU health checks: the ClusterMAX "weekly scheduled active health checks on idle nodes".
+#
+# One weekly CronJob (gpu-healthcheck-weekly) runs the enabled checks one after another with the
+# dispatcher script below, so two checks never fight over a node's GPUs. One suspended CronJob
+# per check also exists, only as a template for running a single check by hand. The dispatcher
+# lists the cluster's GPU nodes, skips nodes that are cordoned or have GPU pods running (idle
+# nodes only: dcgmi diag's deployment plugin fails when another process holds the GPUs), creates
+# one Job per node pinned by nodeName that requests the node's whole GPU capacity, waits for it,
+# then records the result three ways: a node label fleet-observability.vcluster.com/healthcheck-<check>
+# (pass or fail), a ConfigMap gpu-healthcheck-<check>-<node> with the last lines of output, and
+# the Job's own status, which kube-state-metrics (tenant) and the fleet collector export. With
+# cordonOnFailure on (the default), a failed node is cordoned and labeled with the
+# k8saas.nvidia.com cordon-by, cordon-reason and cordon-timestamp keys NVIDIA's node tooling
+# uses, so operators can tell this cordon from others. The
+# dispatcher exits non-zero when any node failed, so its own Job fails too.
+#
+# Checks:
+#   dcgm-diag    NVIDIA DCGM diagnostics (dcgmi diag -r <level>) in NVIDIA's DCGM image, which
+#                starts its own host engine; privileged, as the operator's DCGM DaemonSet is.
+#   nccl         nccl-tests all_reduce_perf across the node's GPUs (CoreWeave's public image).
+#   gpu-burn     gpu-burn with tensor cores for 300s (community image); it prints FAULTY and
+#                exits 0, so the wrapper greps. Off by default.
+#   ib-write-bw  ib_write_bw loopback smoke test (perftest in CoreWeave's image). Off by default:
+#                it needs an RDMA NIC and is not the pairwise two-node test ClusterMAX names.
+#
+# Run every enabled check now: kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-weekly run-now
+# Run one check now:           kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-dcgm-diag diag-now
+#
+# Stack-driven AppInstances do not apply parameter defaults, so every value is guarded.
+apiVersion: management.loft.sh/v1
+kind: App
+metadata:
+  name: fleet-observability-health-checks
+  labels:
+    app.kubernetes.io/part-of: fleet-observability-stack
+  annotations:
+    vcluster.com/certified: "true"
+spec:
+  displayName: Fleet Observability - Active GPU Health Checks
+  description: Weekly dcgmi diag and nccl-tests on idle GPU nodes (gpu-burn and ib_write_bw optional), recorded as node labels, ConfigMaps and Job status, with optional cordon on failure.
+  defaultNamespace: monitoring
+  parameters:
+    - variable: healthCheckSchedule
+      label: Schedule
+      description: Cron schedule for every check. Default Sunday 03:00.
+      type: string
+      defaultValue: "0 3 * * 0"
+    - variable: diagLevel
+      label: dcgmi diag level
+      description: 1 is quick, 2 medium, 3 long (under 10 minutes on 4 GPUs), 4 adds the extended diagnostics.
+      type: string
+      defaultValue: "3"
+    - variable: ncclTests
+      label: Run nccl-tests
+      type: boolean
+      defaultValue: "true"
+    - variable: gpuBurn
+      label: Run gpu-burn
+      type: boolean
+      defaultValue: "false"
+    - variable: ibWriteBw
+      label: Run ib_write_bw
+      type: boolean
+      defaultValue: "false"
+    - variable: cordonOnFailure
+      label: Cordon a node that fails a check
+      description: Also labels the node k8saas.nvidia.com/cordon-by, cordon-reason and cordon-timestamp, the keys NVIDIA's node tooling uses, so operators can tell this cordon from others.
+      type: boolean
+      defaultValue: "true"
+    - variable: ncclMinBusBandwidth
+      label: nccl minimum bus bandwidth (GB/s)
+      description: all_reduce_perf fails when the average bus bandwidth is below this. 0 disables the threshold; set it from a known-good run on your hardware.
+      type: string
+      defaultValue: "0"
+    - variable: jobTimeoutMinutes
+      label: Per-node timeout (minutes)
+      type: string
+      defaultValue: "45"
+    - variable: dcgmImage
+      label: DCGM image
+      description: Must carry dcgmi and nv-hostengine; keep it on the DCGM version the GPU Operator runs.
+      type: string
+      defaultValue: nvcr.io/nvidia/cloud-native/dcgm:4.5.2-1-ubuntu22.04
+    - variable: ncclImage
+      label: nccl-tests image
+      description: Pick a CUDA version the node's driver supports (12.2 runs on driver 535 and newer).
+      type: string
+      defaultValue: ghcr.io/coreweave/nccl-tests:12.2.2-devel-ubuntu22.04-nccl2.27.7-1-e017d29
+    - variable: gpuBurnImage
+      label: gpu-burn image
+      type: string
+      defaultValue: docker.io/oguzpastirmaci/gpu-burn:cuda11.8.0
+  config:
+    manifests: |-
+      {{- $schedule := .Values.healthCheckSchedule | default "0 3 * * 0" }}
+      {{- $timeout := .Values.jobTimeoutMinutes | default "45" }}
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: gpu-healthcheck
+        namespace: {{ .Release.Namespace }}
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata:
+        name: gpu-healthcheck-{{ .Release.Namespace }}
+      rules:
+        - apiGroups: [""]
+          resources: ["nodes"]
+          verbs: ["get", "list", "patch", "update"]
+        - apiGroups: [""]
+          resources: ["pods", "pods/log"]
+          verbs: ["get", "list", "watch"]
+        - apiGroups: ["batch"]
+          resources: ["jobs"]
+          verbs: ["get", "list", "watch", "create", "delete"]
+        - apiGroups: [""]
+          resources: ["configmaps"]
+          verbs: ["get", "list", "create", "update", "patch"]
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata:
+        name: gpu-healthcheck-{{ .Release.Namespace }}
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: ClusterRole
+        name: gpu-healthcheck-{{ .Release.Namespace }}
+      subjects:
+        - kind: ServiceAccount
+          name: gpu-healthcheck
+          namespace: {{ .Release.Namespace }}
+      ---
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: gpu-healthcheck-runner
+        namespace: {{ .Release.Namespace }}
+      data:
+        run.sh: |
+          #!/bin/bash
+          # Dispatcher: for each check named on the command line, one Job per idle GPU node, run
+          # one node and one check at a time so checks never share a node's GPUs.
+          set -uo pipefail
+          ns="$NAMESPACE"
+          failed=0
+          nodes=$(kubectl get nodes -o json | jq -r '.items[] | select((.status.capacity["nvidia.com/gpu"] // "0" | tonumber) > 0) | .metadata.name')
+          if [ -z "$nodes" ]; then echo "no GPU nodes in this cluster"; exit 0; fi
+          gpu_pods_on_node() {
+            # GPUs requested by pods that are running or about to run on the node, excluding
+            # completed ones.
+            kubectl get pods -A --field-selector "spec.nodeName=$1" -o json \
+              | jq '[.items[] | select(.status.phase == "Running" or .status.phase == "Pending") | .spec.containers[].resources.requests["nvidia.com/gpu"] // "0" | tonumber] | add // 0'
+          }
+          for check in "$@"; do
+            ts=$(date -u +%Y%m%d%H%M)
+            label="fleet-observability.vcluster.com/healthcheck-${check}"
+            for node in $nodes; do
+              gpus=$(kubectl get node "$node" -o jsonpath='{.status.capacity.nvidia\.com/gpu}')
+              if [ "$(kubectl get node "$node" -o jsonpath='{.spec.unschedulable}')" = "true" ]; then
+                echo "$node: cordoned, $check skipped"
+                kubectl label node "$node" "$label=skipped-cordoned" --overwrite >/dev/null
+                continue
+              fi
+              # Another health-check Job (a manual run, or a previous dispatcher) may still hold
+              # the GPUs: wait for it rather than racing it.
+              waited=0
+              while [ "$(kubectl get pods -n "$ns" -l fleet-observability.vcluster.com/healthcheck --field-selector "spec.nodeName=$node" -o json | jq '[.items[] | select(.status.phase == "Running" or .status.phase == "Pending")] | length')" -gt 0 ]; do
+                [ "$waited" -ge "$((TIMEOUT_MINUTES * 60))" ] && break
+                [ "$waited" -eq 0 ] && echo "$node: another health check is running, waiting"
+                sleep 30; waited=$((waited + 30))
+              done
+              busy=$(gpu_pods_on_node "$node")
+              if [ "${busy:-0}" -gt 0 ]; then
+                echo "$node: $busy GPU(s) in use, $check skipped (checks run on idle nodes only)"
+                kubectl label node "$node" "$label=skipped-busy" --overwrite >/dev/null
+                continue
+              fi
+              short=$(echo "$node" | tr -c 'a-z0-9\n' '-' | cut -c1-30 | sed 's/-*$//')
+              job="gpu-healthcheck-${check}-${short}-${ts}"
+              echo "$node: starting $check as job/$job ($gpus GPU(s))"
+              sed -e "s|__JOB__|$job|g" -e "s|__NODE__|$node|g" -e "s|__GPUS__|$gpus|g" "/etc/gpu-healthcheck/job-${check}.yaml" | kubectl apply -f - >/dev/null
+              status=timeout; waited=0
+              while [ "$waited" -lt "$((TIMEOUT_MINUTES * 60))" ]; do
+                s=$(kubectl get job "$job" -n "$ns" -o jsonpath='{.status.succeeded}/{.status.failed}')
+                case "$s" in 1/*) status=pass; break;; */1*) status=fail; break;; esac
+                sleep 15; waited=$((waited + 15))
+              done
+              [ "$status" = timeout ] && { echo "$node: $check timed out after ${TIMEOUT_MINUTES}m"; kubectl delete job "$job" -n "$ns" --wait=false >/dev/null 2>&1; status=fail; }
+              summary=$(kubectl logs "job/$job" -n "$ns" --tail=40 2>&1 | tail -c 60000)
+              echo "$node: $check $status"
+              kubectl label node "$node" "$label=$status" --overwrite >/dev/null
+              kubectl annotate node "$node" "$label-at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" --overwrite >/dev/null
+              kubectl create configmap "gpu-healthcheck-${check}-${short}" -n "$ns" \
+                --from-literal=node="$node" --from-literal=check="$check" --from-literal=status="$status" \
+                --from-literal=job="$job" --from-literal=finishedAt="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                --from-literal=summary="$summary" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+              if [ "$status" = fail ]; then
+                failed=$((failed + 1))
+                if [ "$CORDON_ON_FAILURE" = "true" ]; then
+                  echo "$node: cordoning (cordonOnFailure is on)"
+                  kubectl cordon "$node" >/dev/null
+                  kubectl label node "$node" "k8saas.nvidia.com/cordon-by=fleet-observability-healthcheck" \
+                    "k8saas.nvidia.com/cordon-reason=healthcheck-${check}-failed" \
+                    "k8saas.nvidia.com/cordon-timestamp=$(date -u +%Y-%m-%dT%H-%M-%SZ)" --overwrite >/dev/null
+                fi
+              fi
+            done
+          done
+          echo "done: $failed node check(s) failed"
+          [ "$failed" -eq 0 ]
+        job-dcgm-diag.yaml: |
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: __JOB__
+            namespace: {{ .Release.Namespace }}
+            labels:
+              fleet-observability.vcluster.com/healthcheck: dcgm-diag
+          spec:
+            backoffLimit: 0
+            ttlSecondsAfterFinished: 604800
+            activeDeadlineSeconds: {{ mul $timeout 60 }}
+            template:
+              metadata:
+                labels:
+                  fleet-observability.vcluster.com/healthcheck: dcgm-diag
+              spec:
+                restartPolicy: Never
+                nodeName: __NODE__
+                tolerations:
+                  - operator: Exists
+                containers:
+                  - name: diag
+                    image: {{ .Values.dcgmImage | default "nvcr.io/nvidia/cloud-native/dcgm:4.5.2-1-ubuntu22.04" | quote }}
+                    securityContext:
+                      privileged: true
+                    command: ["bash", "-c"]
+                    args:
+                      - |
+                        set -o pipefail
+                        nv-hostengine -n -b 127.0.0.1 --log-level NONE -f - >/dev/null 2>&1 &
+                        sleep 5
+                        dcgmi discovery -l
+                        dcgmi diag -r {{ .Values.diagLevel | default "3" }} -j | tee /tmp/diag.json
+                        rc=$?
+                        grep -o '"status" *: *"[A-Za-z]*"' /tmp/diag.json | sort | uniq -c
+                        exit $rc
+                    resources:
+                      limits:
+                        nvidia.com/gpu: __GPUS__
+        job-nccl.yaml: |
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: __JOB__
+            namespace: {{ .Release.Namespace }}
+            labels:
+              fleet-observability.vcluster.com/healthcheck: nccl
+          spec:
+            backoffLimit: 0
+            ttlSecondsAfterFinished: 604800
+            activeDeadlineSeconds: {{ mul $timeout 60 }}
+            template:
+              metadata:
+                labels:
+                  fleet-observability.vcluster.com/healthcheck: nccl
+              spec:
+                restartPolicy: Never
+                nodeName: __NODE__
+                tolerations:
+                  - operator: Exists
+                volumes:
+                  - name: shm
+                    emptyDir:
+                      medium: Memory
+                      sizeLimit: 2Gi
+                containers:
+                  - name: nccl
+                    image: {{ .Values.ncclImage | default "ghcr.io/coreweave/nccl-tests:12.2.2-devel-ubuntu22.04-nccl2.27.7-1-e017d29" | quote }}
+                    command: ["bash", "-c"]
+                    args:
+                      - |
+                        bin=$(command -v all_reduce_perf || ls /opt/nccl-tests/build/all_reduce_perf /opt/nccl_tests/build/all_reduce_perf 2>/dev/null | head -1)
+                        [ -n "$bin" ] || { echo "all_reduce_perf not found in image"; exit 2; }
+                        nvidia-smi -L || true
+                        # The binary is MPI-linked. Run it as an isolated singleton (no MPI daemon)
+                        # with one rank driving every GPU on the node (-g). hwloc's x86 backend is
+                        # disabled: on some VMs it divides by zero while reading the CPU topology
+                        # and takes MPI_Init down with it.
+                        export HWLOC_COMPONENTS=-x86 OMPI_MCA_ess_singleton_isolated=1 NCCL_DEBUG=WARN
+                        # Every GPU on the node (-g, filled in by the dispatcher), data checked (-c),
+                        # and an optional bus-bandwidth floor (-a) that fails the run when missed.
+                        "$bin" -b 8 -e 1G -f 2 -g __GPUS__ -c 1{{ if ne (toString (.Values.ncclMinBusBandwidth | default "0")) "0" }} -a {{ .Values.ncclMinBusBandwidth }}{{ end }}
+                    volumeMounts:
+                      - name: shm
+                        mountPath: /dev/shm
+                    resources:
+                      limits:
+                        nvidia.com/gpu: __GPUS__
+        job-gpu-burn.yaml: |
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: __JOB__
+            namespace: {{ .Release.Namespace }}
+            labels:
+              fleet-observability.vcluster.com/healthcheck: gpu-burn
+          spec:
+            backoffLimit: 0
+            ttlSecondsAfterFinished: 604800
+            activeDeadlineSeconds: {{ mul $timeout 60 }}
+            template:
+              metadata:
+                labels:
+                  fleet-observability.vcluster.com/healthcheck: gpu-burn
+              spec:
+                restartPolicy: Never
+                nodeName: __NODE__
+                tolerations:
+                  - operator: Exists
+                containers:
+                  - name: gpu-burn
+                    image: {{ .Values.gpuBurnImage | default "docker.io/oguzpastirmaci/gpu-burn:cuda11.8.0" | quote }}
+                    command: ["bash", "-c"]
+                    args:
+                      - |
+                        set -o pipefail
+                        bin=$(command -v gpu_burn || find / -name gpu_burn -type f 2>/dev/null | head -1)
+                        [ -n "$bin" ] || { echo "gpu_burn not found in image"; exit 2; }
+                        cd "$(dirname "$bin")"
+                        ./gpu_burn -tc 300 2>&1 | tee /tmp/gpu-burn.log
+                        if grep -q FAULTY /tmp/gpu-burn.log; then echo "gpu-burn reported a FAULTY GPU"; exit 1; fi
+                        grep -q "OK" /tmp/gpu-burn.log
+                    resources:
+                      limits:
+                        nvidia.com/gpu: __GPUS__
+        job-ib-write-bw.yaml: |
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: __JOB__
+            namespace: {{ .Release.Namespace }}
+            labels:
+              fleet-observability.vcluster.com/healthcheck: ib-write-bw
+          spec:
+            backoffLimit: 0
+            ttlSecondsAfterFinished: 604800
+            activeDeadlineSeconds: {{ mul $timeout 60 }}
+            template:
+              metadata:
+                labels:
+                  fleet-observability.vcluster.com/healthcheck: ib-write-bw
+              spec:
+                restartPolicy: Never
+                nodeName: __NODE__
+                hostNetwork: true
+                tolerations:
+                  - operator: Exists
+                containers:
+                  - name: ib-write-bw
+                    image: {{ .Values.ncclImage | default "ghcr.io/coreweave/nccl-tests:12.2.2-devel-ubuntu22.04-nccl2.27.7-1-e017d29" | quote }}
+                    securityContext:
+                      capabilities:
+                        add: ["IPC_LOCK"]
+                    command: ["bash", "-c"]
+                    args:
+                      - |
+                        dev=$(ibv_devices 2>/dev/null | awk 'NR>2 && $1 != "" {print $1; exit}')
+                        [ -n "$dev" ] || { echo "no RDMA device on this node; ib_write_bw needs an InfiniBand or RoCE NIC"; exit 1; }
+                        ib_write_bw -d "$dev" --report_gbits >/tmp/server.log 2>&1 &
+                        sleep 2
+                        ib_write_bw -d "$dev" --report_gbits 127.0.0.1
+                    resources:
+                      limits:
+                        nvidia.com/gpu: __GPUS__
+      {{- $enabled := list "dcgm-diag" }}
+      {{- if eq (toString (.Values.ncclTests | default "true")) "true" }}{{ $enabled = append $enabled "nccl" }}{{ end }}
+      {{- if eq (toString (.Values.gpuBurn | default "false")) "true" }}{{ $enabled = append $enabled "gpu-burn" }}{{ end }}
+      {{- if eq (toString (.Values.ibWriteBw | default "false")) "true" }}{{ $enabled = append $enabled "ib-write-bw" }}{{ end }}
+      {{- range $name, $checks := dict "weekly" $enabled "dcgm-diag" (list "dcgm-diag") "nccl" (list "nccl") "gpu-burn" (list "gpu-burn") "ib-write-bw" (list "ib-write-bw") }}
+      ---
+      # gpu-healthcheck-weekly runs the enabled checks in sequence on the schedule. The others are
+      # suspended templates for `kubectl create job --from=cronjob/gpu-healthcheck-<check>`.
+      apiVersion: batch/v1
+      kind: CronJob
+      metadata:
+        name: gpu-healthcheck-{{ $name }}
+        namespace: {{ $.Release.Namespace }}
+        labels:
+          fleet-observability.vcluster.com/healthcheck-dispatcher: {{ $name }}
+      spec:
+        schedule: {{ $schedule | quote }}
+        suspend: {{ ne $name "weekly" }}
+        concurrencyPolicy: Forbid
+        successfulJobsHistoryLimit: 3
+        failedJobsHistoryLimit: 3
+        jobTemplate:
+          spec:
+            backoffLimit: 0
+            activeDeadlineSeconds: {{ mul $timeout 60 (len $checks) | add 900 }}
+            template:
+              metadata:
+                labels:
+                  fleet-observability.vcluster.com/healthcheck-dispatcher: {{ $name }}
+              spec:
+                serviceAccountName: gpu-healthcheck
+                restartPolicy: Never
+                securityContext:
+                  runAsNonRoot: true
+                  seccompProfile:
+                    type: RuntimeDefault
+                containers:
+                  - name: dispatcher
+                    image: {{ $.Values.__image__ | quote }}
+                    securityContext:
+                      allowPrivilegeEscalation: false
+                      readOnlyRootFilesystem: true
+                      capabilities:
+                        drop: ["ALL"]
+                    resources:
+                      requests: {cpu: 50m, memory: 64Mi}
+                      limits: {cpu: 500m, memory: 256Mi}
+                    env:
+                      - name: HOME
+                        value: /tmp
+                      - name: KUBECACHEDIR
+                        value: /tmp/.kube-cache
+                      - name: NAMESPACE
+                        value: {{ $.Release.Namespace | quote }}
+                      - name: TIMEOUT_MINUTES
+                        value: {{ $timeout | quote }}
+                      - name: CORDON_ON_FAILURE
+                        value: {{ toString ($.Values.cordonOnFailure | default "false") | quote }}
+                    command: ["bash", "/etc/gpu-healthcheck/run.sh"{{ range $checks }}, {{ . | quote }}{{ end }}]
+                    volumeMounts:
+                      - name: runner
+                        mountPath: /etc/gpu-healthcheck
+                        readOnly: true
+                      - name: tmp
+                        mountPath: /tmp
+                volumes:
+                  - name: runner
+                    configMap:
+                      name: gpu-healthcheck-runner
+                      defaultMode: 0555
+                  - name: tmp
+                    emptyDir: {}
+      {{- end }}

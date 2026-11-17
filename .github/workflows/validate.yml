@@ -21,6 +21,7 @@ on:
       - 'certified-stacks/saturn/**'
       - 'certified-stacks/nvidia-nvke-mgmt/**'
       - 'certified-stacks/nvsentinel/**'
+      - 'certified-stacks/fleet-observability/**'
       - 'community-stacks/openclaw/**'
       - 'community-stacks/metered-inference/**'
       - 'community-stacks/nvidia-gpu-operator/**'
@@ -34,6 +35,7 @@ on:
       - 'certified-stacks/saturn/**'
       - 'certified-stacks/nvidia-nvke-mgmt/**'
       - 'certified-stacks/nvsentinel/**'
+      - 'certified-stacks/fleet-observability/**'
       - 'community-stacks/openclaw/**'
       - 'community-stacks/metered-inference/**'
       - 'community-stacks/nvidia-gpu-operator/**'
@@ -89,6 +91,8 @@ jobs:
         run: ./certified-stacks/nvidia-nvke-mgmt/test-certified-manifests.sh
       - name: Check NVSentinel manifests
         run: ./certified-stacks/nvsentinel/test-certified-manifests.sh
+      - name: Check Fleet Observability manifests
+        run: ./certified-stacks/fleet-observability/test-certified-manifests.sh
       - name: Check OpenClaw manifests
         run: ./community-stacks/openclaw/test-manifests.sh
       - name: Check metered inference manifests

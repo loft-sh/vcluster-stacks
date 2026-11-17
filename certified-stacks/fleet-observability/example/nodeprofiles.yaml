@@ -1,0 +1,30 @@
+# NodeProfiles for the GPU private-nodes example template. Apply to the Platform management API
+# before creating a cluster from example/vcluster-template-gpu-private-nodes.yaml.
+# No startupTaints: Node Ready does not prove NVIDIA initialization is complete.
+apiVersion: management.loft.sh/v1
+kind: NodeProfile
+metadata:
+  name: fleet-observability-cpu-services
+  labels:
+    app.kubernetes.io/part-of: fleet-observability-stack
+spec:
+  displayName: Fleet Observability - CPU Services
+  description: CPU workers for the GPU Operator controller and the gate Jobs.
+  nodeLabels:
+    fleet-observability.vcluster.com/pool: cpu-services
+---
+apiVersion: management.loft.sh/v1
+kind: NodeProfile
+metadata:
+  name: fleet-observability-gpu-compute
+  labels:
+    app.kubernetes.io/part-of: fleet-observability-stack
+spec:
+  displayName: Fleet Observability - GPU Compute
+  description: GPU workers reserved for workloads with the NVIDIA GPU toleration.
+  nodeLabels:
+    fleet-observability.vcluster.com/pool: gpu-compute
+  taints:
+    - key: nvidia.com/gpu
+      value: "true"
+      effect: NoSchedule

@@ -1,0 +1,40 @@
+# Checks that must stay green on a GPU cluster running the Fleet Observability GPU Stack with
+# defaults. Run: agents/tools/clustermax-run.sh --kubeconfig <cluster> --suite fleet-observability-regression
+name: fleet-observability-regression
+stack: fleet-observability
+checks:
+  - health-checks.1-passive-gpu.gpu-fell-off-bus
+  - health-checks.1-passive-gpu.ecc-errors
+  - health-checks.2-passive-network.pcie-errors
+  - health-checks.2-passive-network.gpu-temperature
+  - health-checks.3-passive-errors.xid-sxid
+  - health-checks.3-passive-errors.stalled-nccl
+  - health-checks.4-active-gpu.dcgm-diag-r3
+  - health-checks.4-active-gpu.gpu-burn
+  - health-checks.5-active-network.nccl-local
+  - health-checks.5-active-network.ib-write-bw-pairwise
+  - health-checks.7-automation.weekly-idle-schedule
+  - health-checks.7-automation.cordon-drain-repair
+  - health-checks.7-automation.nvlink-tracking
+  - health-checks.8-general.integration-with-monitoring
+  - monitoring.1-cluster-overview.counts
+  - monitoring.1-cluster-overview.node-health
+  - monitoring.1-cluster-overview.utilization
+  - monitoring.1-cluster-overview.trends-summaries
+  - monitoring.1-cluster-overview.workload-stability
+  - monitoring.2-resource-integration.kubernetes-exporters
+  - monitoring.2-resource-integration.gpu-node-availability
+  - monitoring.3-monitoring-stack.kube-prometheus-stack
+  - monitoring.3-monitoring-stack.dcgm
+  - monitoring.3-monitoring-stack.alerting
+  - monitoring.4-hardware.power
+  - monitoring.4-hardware.temperatures
+  - monitoring.4-hardware.pcie-aer
+  - monitoring.6-network.nvlink-throughput
+  - monitoring.6-network.pcie-throughput
+  - monitoring.7-resource-management.node-availability
+  - monitoring.8-general.integration-with-health-checks
+  - criteria-monitoring.key-requirements.managed-grafana
+  - criteria-monitoring.key-requirements.tflops-tracking
+  - criteria-monitoring.key-requirements.performance-tracking
+  - criteria-monitoring.key-requirements.diagnostic-tools

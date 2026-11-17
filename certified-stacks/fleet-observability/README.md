@@ -1,0 +1,350 @@
+# Fleet Observability Certified Stack
+
+Installs vCluster Platform Fleet Observability as Stacks: once on the control plane cluster that runs Platform, and once per cluster. Clusters created from the bundled tenant template report metrics from first boot. A GPU variant adds the NVIDIA exporters the bundled GPU dashboards read, tenant-level monitoring and alerting in a `monitoring` namespace, and weekly active GPU health checks, which together cover the ClusterMAX monitoring and health-check criteria that a Stack can cover (see ClusterMAX coverage).
+
+Needs vCluster Platform 5.0 or later and vCluster 0.38 or later. Both carry credential delivery: a cluster whose `vcluster.yaml` sets `integrations.observability` fetches a scoped metrics-writer key from Platform and writes it as the `metrics-writer` Secret in its `observability` namespace. The collector mounts that Secret. Nothing in this Stack handles keys by hand.
+
+## Architecture
+
+```
+control plane cluster (loft-cluster)                     cluster (shared or private nodes)
+┌──────────────────────────────────────────────┐        ┌─────────────────────────────────────┐
+│ fleet-observability-host StackInstance       │        │ fleet-observability-cluster         │
+│                                              │        │   or -gpu-cluster StackInstance     │
+│  backend    Prometheus (OTLP sink, mTLS)     │  OTLP  │                                     │
+│  connector  Secret -> Platform reconciles    │<───────│  collector  otel-daemon, otel-deploy│
+│             write gateway + query proxy      │        │             reads metrics-writer    │
+│  grafana    Grafana at <platform>/grafana/   │        │  gpuoperator, gpuready, dcgmready,  │
+│                                              │        │  fleetagent              (GPU only) │
+└──────────────────────────────────────────────┘        └─────────────────────────────────────┘
+```
+
+Three StackTemplates and one VirtualClusterTemplate:
+
+| Resource | Destination | What it does |
+| --- | --- | --- |
+| `fleet-observability-host` | the control plane cluster that runs Platform | Prometheus backend, observability connector Secret, Grafana. Install once. |
+| `fleet-observability-cluster` | a cluster | The cluster collector. |
+| `fleet-observability-gpu-cluster` | a cluster with GPU nodes | The collector plus NVIDIA GPU Operator (dcgm-exporter with pod attribution and the ClusterMAX DCGM fields), readiness gates, Fleet Intelligence Agent, kube-prometheus-stack with GPU alert rules in `monitoring`, and weekly active health checks. |
+| `fleet-observability-tenant` | creates a cluster | A cluster with both integrations set and the matching Stack installed through `deploy.stacks`. Two switches: `privateNodes` (shared nodes on the control plane cluster, or a private-nodes cluster that waits for nodes) and `gpu` (collector only, or collector plus the GPU exporters). Copy it and set your defaults. |
+
+The Argo CD tasks reference ArgoCDApplicationTemplates that Platform bundles: `fleet-observability-prometheus`, `fleet-observability-grafana`, `cluster-collector`, `fleet-intelligence-agent`. The GPU Operator task carries the bundled `nvidia-gpu-operator` template's Argo CD spec inline, because that template cannot take extra DCGM fields through its parameters; the test script checks the copy against the bundled template. The Stacks add ordering, a shared parameter set, the connector Secret, the readiness gates, tenant monitoring and the health checks. The Apps in `apps/` run either the Platform image (connector, gate, health-check dispatcher) or a chart (kube-prometheus-stack).
+
+## Requirements
+
+- vCluster Platform 5.0 or later with an Enterprise license that includes Fleet Observability. Fleet Observability is off on Platforms backed by embedded Kubernetes.
+- The Argo CD integration enabled, with an Argo CD connector registered on the control plane cluster and on every cluster that installs a Stack. The Argo CD project must permit the Prometheus, Grafana and NVIDIA chart sources and the destination namespaces (`vcluster-platform`, `observability`, `gpu-operator`, `fleet-intelligence`).
+- A LoadBalancer provider on the control plane cluster, unless every cluster runs on shared nodes of that same control plane cluster. Platform resolves the delivered gateway endpoint to the in-cluster Service name only for shared-node clusters it hosts itself; private nodes and clusters on other control plane clusters need the `LoadBalancer` connector.
+- Platform installed in `vcluster-platform` with the control plane cluster registered as `loft-cluster` and a `default` project. The bundled Prometheus and Grafana templates create AppInstances in `p-default` for `loft-cluster`.
+- vCluster 0.38 or later for clusters that install the cluster Stacks.
+- GPU variant: nodes with NVIDIA GPUs. Outbound access from clusters to `nvcr.io`, `ghcr.io` and Docker Hub, and to the prometheus-community chart repository.
+
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `stacktemplate-host.yaml` | Control plane cluster Stack. |
+| `stacktemplate-cluster.yaml` | Collector-only cluster Stack. |
+| `stacktemplate-gpu-cluster.yaml` | Collector, GPU exporters, tenant monitoring and health checks. Its `collector` task is identical to the collector-only Stack. |
+| `virtualclustertemplate.yaml` | Bundled tenant template with the `privateNodes` and `gpu` switches. |
+| `apps/00-connector.yaml` | App: the connector Secret, a pre-install check that refuses a second fleet default, and a ConfigMap the Stack reads as outputs. |
+| `apps/01-gpu-gate.yaml` | App: readiness gate Job, adapted from the community NVIDIA GPU Operator stack. |
+| `apps/02-skip-monitoring.yaml` | App: marker ConfigMap for the monitoring tasks when their switch is off. |
+| `apps/03-kube-prometheus-stack.yaml` | App: kube-prometheus-stack chart for the tenant's `monitoring` namespace. |
+| `apps/04-gpu-rules.yaml` | App: the GPU PrometheusRule and the tenant copy of the ClusterMAX dashboard (generated part). |
+| `apps/05-health-checks.yaml` | App: the active health-check CronJobs, runner script and RBAC. |
+| `apps/06-dashboards.yaml` | App: the fleet copy of the ClusterMAX dashboard for the control plane Grafana (generated). |
+| `dashboards/`, `render-dashboards.py` | The ClusterMAX dashboard source and the script that writes both copies. |
+| `example/stackinstance-*.yaml` | StackInstances for each Stack. |
+| `example/vcluster-template-gpu-private-nodes.yaml`, `example/nodeprofiles.yaml` | Not bundled. A provider-backed private GPU node pool template to copy and fill with your node provider. |
+| `example/vcluster-template-gpu-manual-nodes.yaml` | Not bundled. A private-nodes GPU template for machines joined by hand or by a machine layer outside Platform. |
+| `min-platform-version` | `5.0.0`. Keeps the Stack out of Platform 4.x bundles. |
+| `test-certified-manifests.sh` | Static checks, see Test changes. |
+
+## Configure parameters
+
+### fleet-observability-host
+
+| Parameter | Default | Purpose |
+| --- | --- | --- |
+| `platformHost` | required | Platform URL with scheme, for example `https://platform.example.com`. Grafana signs in against it. |
+| `platformNamespace` | `vcluster-platform` | Where Platform, the backend, the connector and Grafana live. |
+| `connectorId` | `fleet-observability` | Connector name. The gateway Service is `gateway-<connectorId>`. |
+| `serviceType` | `LoadBalancer` | `ClusterIP` only when every cluster is a shared-node cluster on this control plane cluster. |
+| `serviceAnnotations` | empty | YAML key/value lines for the LoadBalancer Service. |
+| `metricsBackendTLSSecret` | empty | Existing mTLS Secret shared by Prometheus and the gateway. Empty self-signs `metrics-backend-mtls`. |
+| `prometheusStorageSize` | `20Gi` | Backend volume. |
+| `grafanaAdminGroup` | empty | SSO group that gets the Grafana Admin role. Everyone else is a Viewer. |
+| `grafanaCertSecret` | empty | Existing Grafana TLS Secret. Empty self-signs `grafana-server-tls`. |
+| `fleetObservabilityDashboardUid` | `vcluster-fleet-observability` | Dashboard the Platform Fleet Observability page embeds. |
+| `argoProject` | `default` | Argo CD project for every task. |
+
+Published outputs: `connector`, `gatewayservice` (in-cluster name), `grafanaurl`.
+
+### fleet-observability-cluster and fleet-observability-gpu-cluster
+
+| Parameter | Default | Purpose |
+| --- | --- | --- |
+| `argoProject` | `default` | Argo CD project for every task. |
+| `collectorNamespace` | `observability` | Must match `integrations.observability.gatewaySecret.namespace` on the cluster. |
+| `gatewaySecretName` | `metrics-writer` | Must match `integrations.observability.gatewaySecret.name`. |
+| `collectionInterval` | `30s` | Scrape interval for the collector's own jobs. |
+| `otlpCaData` | empty | Only for clusters without delivery. Overrides the delivered `ca.crt`. |
+
+GPU variant only:
+
+| Parameter | Default | Purpose |
+| --- | --- | --- |
+| `gpuNodeSelector` | empty | `key=value` selector for nodes that count toward `minGPUs`. |
+| `cpuNodeSelector` | empty | `key=value` selector for the node that runs the gate Jobs. |
+| `minGPUs` | `1` | Allocatable `nvidia.com/gpu` the scheduler must advertise before the exporters start. |
+| `driverPreinstalled` | `false` | Skip the GPU Operator driver; the node image already carries it. |
+| `gpuOperatorVersion`, `fleetIntelligenceAgentVersion` | pinned | Chart versions. |
+| `tenantMonitoring` | `true` | kube-prometheus-stack in `monitoring` with the GPU alert rules and the ClusterMAX dashboard. |
+| `alertWebhookUrl` | empty | Alertmanager sends every alert to this webhook. Empty keeps alerts in Alertmanager and Grafana only. |
+| `grafanaAdminPassword` | empty | Tenant Grafana admin password. Empty lets the chart generate one, stored in the release's grafana Secret. |
+| `healthChecks` | `true` | Weekly active health checks on idle GPU nodes. |
+| `healthCheckSchedule` | `0 3 * * 0` | Cron schedule, Sunday 03:00 by default. |
+| `diagLevel` | `3` | `dcgmi diag` level (1 to 4). |
+| `ncclTests`, `gpuBurn`, `ibWriteBw` | `true`, `false`, `false` | Which checks run besides `dcgmi diag`. |
+| `cordonOnFailure` | `true` | Cordon and label a node that fails a check. Off records the result only. |
+| `ncclMinBusBandwidth` | `0` | The nccl check fails below this average bus bandwidth in GB/s; 0 disables it. |
+
+Published output of the GPU variant: `gpucount`.
+
+### fleet-observability-tenant
+
+The bundled template is the minimum: a shared-node cluster plus the three blocks below. It passes no Stack parameters, so every cluster created from it follows the Stack's defaults, now and after upgrades.
+
+| Parameter | Default | Purpose |
+| --- | --- | --- |
+| `connector` | `fleet-observability` | The `connectorId` the host Stack created. |
+| `platformNamespace` | `vcluster-platform` | Where the gateway runs, for the shared-node DNS mapping. |
+| `argoConnector` | required | Argo CD connector for the new cluster. |
+| `gpu` | `false` | Off installs `fleet-observability-cluster`. On installs `fleet-observability-gpu-cluster`, which owns the GPU Operator. |
+
+To change a Stack value for a whole fleet (say `driverPreinstalled`), copy the template and set the value as a literal under `deploy.stacks[].parameters`, as the examples do. A value passed there is pinned on each cluster's StackInstance and stops following the Stack default, so pass only what differs. Do not re-declare Stack parameters as template parameters: the copies drift from the Stack's defaults, and the UI then shows two places to set one thing.
+
+## Install
+
+Platform bundles these resources. Use them from **Management > Stacks & Apps** or through the management API. The files in this directory are the development sources.
+
+### Control plane cluster, once
+
+1. Confirm no other Secret is already the fleet default connector:
+
+   ```bash
+   vcluster platform connect management
+   kubectl -n vcluster-platform get secret -l platform.vcluster.com/fleet-observability-connector=true
+   ```
+
+2. Create a StackInstance from `fleet-observability-host` against `loft-cluster` in project `default`, setting `platformHost`. See `example/stackinstance-host.yaml`.
+3. Wait for the StackInstance to report Healthy. Platform deploys the gateway from the connector Secret as soon as the `connector` task finishes:
+
+   ```bash
+   kubectl get stackinstance fleet-observability -n p-default \
+     -o jsonpath='{.status.phase}{"\n"}{range .status.tasks[*]}{.name}{"\t"}{.phase}{"\t"}{.message}{"\n"}{end}'
+   kubectl -n vcluster-platform get deploy,svc -l app.kubernetes.io/instance=fleet-observability
+   ```
+
+4. With `serviceType: LoadBalancer`, wait for the gateway Service to get an address. Credential delivery to private-node clusters fails until it does.
+
+### Create a cluster that reports
+
+Most operators already have cluster templates. Making one report to Fleet Observability is three blocks in its `vcluster.yaml` values, and nothing per cluster:
+
+```yaml
+integrations:
+  observability:
+    enabled: true
+    connector: fleet-observability      # the host Stack's connectorId
+  argoCD:
+    enabled: true
+    connector: <your Argo CD connector>
+
+deploy:
+  stacks:
+    - name: observability
+      templateRef:
+        name: fleet-observability-gpu-cluster   # or fleet-observability-cluster without GPUs
+      prunePolicy: Prune
+```
+
+Shared-node clusters with a `ClusterIP` connector also need the DNS mapping from `virtualclustertemplate.yaml` (`controlPlane.coredns` embedded and `networking.resolveDNS` for the gateway Service). Label the template's `instanceTemplate` with `loft.sh/stacks-sync: "true"` so template syncs carry changes to the entry.
+
+With no template of your own, create the cluster from the bundled `fleet-observability-tenant` template, setting `argoConnector` and `gpu`. Either way Platform generates a StackInstance named after the cluster that installs the matching Stack. With the GPU Stack, the Stack installs the GPU Operator itself and waits for a GPU to become schedulable before adding the Fleet Intelligence Agent (observed: Healthy about two minutes after a node with two GPUs joined a private-nodes cluster).
+
+For a fleet, make the template that carries the blocks the project's default (`allowedTemplates[].isDefault`). Provisioning scripts for private nodes must join the node and nothing more: the Stack owns the GPU Operator, and a script that installs it as well fails on a CRD conflict.
+
+When you create the cluster through the management API rather than the UI, pass every template parameter. Platform 5.0.0-alpha.9 does not fill a template parameter's default for an API-created VirtualClusterInstance, and a missing `connector` fails validation with "connector is required when observability is enabled":
+
+```yaml
+apiVersion: management.loft.sh/v1
+kind: VirtualClusterInstance
+metadata:
+  name: my-cluster
+  namespace: p-<project>
+spec:
+  owner:
+    user: admin
+  clusterRef:
+    cluster: loft-cluster
+  templateRef:
+    name: fleet-observability-tenant
+  parameters: |
+    connector: fleet-observability
+    platformNamespace: vcluster-platform
+    argoConnector: <your Argo CD connector>
+    gpu: "false"
+```
+
+Until the host Stack has created the connector, the cluster reports the condition `ObservabilityConnectorUnresolved` with reason `ObservabilityConnectorUnusable`, and the collector pods wait on the `metrics-writer` Secret. Both clear on their own once the connector exists.
+
+### Add observability to existing clusters
+
+Clusters created from a template follow that template, and the Platform UI edits the template, not the cluster. So the fleet-wide path is: add the three blocks from the previous section to your template, then sync it to its clusters. Every synced cluster receives credentials and its own StackInstance, and clusters created later get them at creation.
+
+For a single cluster with inline values (no template), add the same blocks to its `vcluster.yaml` and apply; Platform creates the StackInstance from the `deploy.stacks` entry. Confirm the delivered Secret inside the cluster:
+
+```bash
+kubectl -n observability get secret metrics-writer -o jsonpath='{.metadata.labels}'
+```
+
+A StackInstance can also be created by hand from `example/stackinstance-cluster.yaml` or `example/stackinstance-gpu-cluster.yaml`; the `integrations` blocks are still required. A cluster that already runs a hand-installed GPU Operator takes `fleet-observability-cluster`, not the GPU Stack, which would install a second operator.
+
+### GPU clusters on private nodes
+
+Two examples, both needing `serviceType: LoadBalancer` on the host Stack because private nodes cannot reach the gateway's in-cluster Service name:
+
+- `example/vcluster-template-gpu-private-nodes.yaml` with `example/nodeprofiles.yaml`: a provider-backed pool. Set the node provider and node types for your fleet.
+- `example/vcluster-template-gpu-manual-nodes.yaml`: no provider; join the GPU machines yourself after creation. The Stack's gate waits for the GPUs.
+
+### Single node pool
+
+If the node provider offers only GPU node types, run everything on the GPU pool: omit `cpuNodeSelector`, leave the GPU NodeProfile untainted, and set `driverPreinstalled` to `"true"` when the provider installs the NVIDIA driver on the host (the GPU Operator's validator decides between host driver and driver container once, at first start). Tested with one `g2-standard-4` L4 spot node: node joined in 4 minutes, every task Healthy about 25 minutes after cluster creation.
+
+## Verify
+
+1. The StackInstance and every task report Healthy (command above).
+2. The gateway received writes:
+
+   ```bash
+   kubectl -n vcluster-platform port-forward svc/gateway-fleet-observability 8081:8081 &
+   ```
+
+   Create a `metrics-reader` access key scoped to the cluster, then query `up` with the project and instance headers as described in the Platform docs under Query fleet metrics. A non-empty result confirms the path.
+
+3. Open `https://<platform-host>/grafana/`. The Fleet Observability dashboard lists the cluster, and the cluster's Observability tab in the Platform UI shows the Cluster Metrics dashboard.
+4. GPU variant: the GPU Overview dashboard shows the GPUs, and these series exist for the cluster: `DCGM_FI_DEV_GPU_UTIL`, `DCGM_FI_PROF_SM_ACTIVE`, `DCGM_FI_DEV_ECC_DBE_VOL_TOTAL`.
+5. GPU variant, tenant monitoring: `kubectl -n monitoring get pods` shows Prometheus, Alertmanager, Grafana, node-exporter and kube-state-metrics, `kubectl -n gpu-operator get servicemonitor` shows the dcgm-exporter ServiceMonitor, and the Prometheus rules API lists the `fleet-observability-gpu` group.
+6. GPU variant, health checks: run one now and watch the node label appear:
+
+   ```bash
+   kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-weekly run-now
+   kubectl -n monitoring logs -f job/run-now
+   kubectl get nodes -L fleet-observability.vcluster.com/healthcheck-dcgm-diag
+   ```
+
+## Tenant monitoring and alerting
+
+With `tenantMonitoring` on (the default), the GPU Stack installs kube-prometheus-stack into the cluster's `monitoring` namespace: Prometheus, Alertmanager, Grafana, node-exporter and kube-state-metrics, which is what the ClusterMAX checklist inspects with `helm list -n monitoring` and `kubectl get pods -n monitoring`. Prometheus selects every ServiceMonitor, PodMonitor and PrometheusRule in the cluster, so it scrapes dcgm-exporter (the GPU Operator's ServiceMonitor) and loads the Stack's GPU rules.
+
+The rules (`apps/04-gpu-rules.yaml`, group `fleet-observability-gpu`): XID errors and GPU fell off the bus (XID 79), ECC double-bit and single-bit volatile errors, PCIe replays, GPU and memory temperature, row-remap failure, exporter down, failed active health checks, GPU node NotReady or cordoned, and a labeled heuristic for stalled jobs. Thresholds for the two temperature rules are App parameters.
+
+Alerts route through Alertmanager to `alertWebhookUrl` when set (Slack, PagerDuty, Opsgenie or any HTTP receiver), otherwise they stay visible in Alertmanager and Grafana. Signed-in users of the tenant Grafana are Editors, so a tenant can add dashboards and alert rules. Reach it with:
+
+```bash
+kubectl -n monitoring port-forward svc/$(kubectl -n monitoring get svc -l app.kubernetes.io/name=grafana -o jsonpath='{.items[0].metadata.name}') 3000:80
+```
+
+and sign in as `admin` with `grafanaAdminPassword`, or, when that was left empty, the generated one:
+
+```bash
+kubectl -n monitoring get secret -l app.kubernetes.io/name=grafana -o jsonpath='{.items[0].data.admin-password}' | base64 -d
+```
+
+The ClusterMAX dashboard is provisioned there and, as a fleet-wide copy, in the control plane Grafana.
+
+Fleet-level alerting (rules on the control plane Grafana over every cluster) is not part of this Stack: the Platform query proxy that Grafana reads through authenticates the signed-in user, so server-side rule evaluation has no identity. See Engineering handover.
+
+## Active health checks
+
+With `healthChecks` on (the default), the GPU Stack installs the CronJob `gpu-healthcheck-weekly` in `monitoring` on `healthCheckSchedule` (Sunday 03:00 by default). Each run is a dispatcher Job (Platform image) that runs the enabled checks one after another: it lists the GPU nodes, skips nodes that are cordoned or have GPU pods running, waits for any other health-check Job on a node to finish, and creates one Job per idle node, pinned to it and requesting its whole GPU capacity:
+
+| Check | Default | Image | What passes |
+| --- | --- | --- | --- |
+| `dcgm-diag` | on | `nvcr.io/nvidia/cloud-native/dcgm` (NVIDIA) | `dcgmi diag -r <diagLevel>` exit 0, run against the image's own host engine, privileged like the operator's DCGM DaemonSet. |
+| `nccl` | on | `ghcr.io/coreweave/nccl-tests` (CUDA 12.2 build, runs on driver 535 and newer) | `all_reduce_perf` over every GPU on the node, data-checked, exits 0; with `ncclMinBusBandwidth` set, also meets that bus bandwidth. |
+| `gpu-burn` | off | `docker.io/oguzpastirmaci/gpu-burn` (community) | 300 s with tensor cores and no `FAULTY` in the output. |
+| `ib-write-bw` | off | perftest in the nccl-tests image | Loopback `ib_write_bw` on the node's RDMA device. A smoke test, not the pairwise two-node test ClusterMAX names. |
+
+Results surface three ways: a node label `fleet-observability.vcluster.com/healthcheck-<check>` (`pass`, `fail`, `skipped-busy`, `skipped-cordoned`) with a timestamp annotation, a ConfigMap `gpu-healthcheck-<check>-<node>` in `monitoring` with the last 40 lines of output, and the Jobs themselves, which kube-state-metrics exports to the tenant Prometheus (`kube_job_status_failed`, alert `GpuHealthCheckFailed`) and the collector exports to the fleet (`k8s_job_failed_pods`, the ClusterMAX dashboard's health-check tables). With `cordonOnFailure` on (the default), a failed node is also cordoned and labeled `k8saas.nvidia.com/cordon-by=fleet-observability-healthcheck` with the check as `cordon-reason`, the keys NVIDIA's node tooling uses, so operators can tell this cordon from others; uncordon it after repair. Run everything now with `kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-weekly run-now`, or one check with `--from=cronjob/gpu-healthcheck-<check>` (those four CronJobs are suspended templates).
+
+## ClusterMAX coverage
+
+| ClusterMAX item | Where |
+| --- | --- |
+| kube-prometheus-stack, node-exporter, kube-state-metrics, dcgm-exporter visible in `monitoring` | `tenantMonitoring`; dcgm-exporter stays in `gpu-operator` and is scraped by ServiceMonitor |
+| `DCGM_FI_PROF_SM_ACTIVE`, `DCGM_FI_PROF_SM_OCCUPANCY`, `DCGM_FI_PROF_PIPE_TENSOR_ACTIVE`, `DCGM_FI_DEV_PCIE_REPLAY_COUNTER`, `DCGM_FI_DEV_ECC_SBE_VOL_TOTAL`, ECC DBE, NVLink RX/TX | the inline GPU Operator task's field list; panels on the ClusterMAX dashboard |
+| TFLOP/s estimate | the dashboard's first panel: `DCGM_FI_PROF_PIPE_TENSOR_ACTIVE` times the model's peak dense FP16/BF16 tensor TFLOPS (table in `render-dashboards.py`); a second panel lists GPU models missing from the table |
+| Integrated alerting | Alertmanager with `alertWebhookUrl`, the GPU PrometheusRule, Editor-role Grafana |
+| Weekly active checks on idle nodes (`dcgmi diag -r 3`, nccl-tests, gpu-burn) | `healthChecks` |
+| Automated cordon on failure | `cordonOnFailure` for active checks, on by default. Cordon on passive faults is not part of this Stack (see Known limitations) |
+| Passive checks: XID 79, ECC, PCIe, thermals, stalled jobs | the PrometheusRule |
+
+Not covered by this Stack: pairwise `ib_write_bw` across nodes, nvbandwidth, TinyMeg2 and Megatron runs, dmesg and syslog shipping, fleet-level alerting, automatic cordon on passive GPU faults, and automated drain or replace. See Engineering handover.
+
+## Upgrade
+
+Platform updates replace the bundled resources with each release. A StackInstance resolves its StackTemplate on every reconciliation, so a bundle update rolls out to existing StackInstances, including changed defaults: a default that changes in the bundle reaches every existing StackInstance that does not set that parameter itself, at the next bundle update. Templates and StackInstances that pass the parameter keep their values. This is the opposite of a hand-made Argo CD application, which keeps the parameter values it was created with. Chart versions are parameters with pinned defaults; set them on the StackInstance to move a cluster ahead of the bundle.
+
+Customized copies of the templates do not receive bundle updates. To customize, copy the StackTemplate under a new name and remove the `vcluster.com/certified` annotation.
+
+## Remove
+
+Clusters: delete the StackInstance, or delete the cluster. The collector and the GPU Applications are pruned. The `gpu-operator` and `fleet-intelligence` namespaces remain.
+
+Control plane cluster: delete the host StackInstance. The connector Secret is removed with the `connector` App, and Platform removes the gateway, its LoadBalancer and the Grafana datasources within about 30 seconds. Argo CD prunes Prometheus and Grafana; the Prometheus volume follows the chart's persistence settings. Two things stay behind: the `grafana-cert-bootstrap` and `metrics-backend-cert-bootstrap` AppInstances the bundled templates create in `p-default` (delete them to remove the self-signed Secrets), and the connector check hook's ServiceAccount, Role, RoleBinding and finished Job in the Platform namespace, which the next install replaces. Delete the clusters' StackInstances first; their collectors cannot write once the gateway is gone.
+
+## Engineering handover
+
+Open questions for the Platform and vCluster teams, found while building and testing this Stack. Each is something the Stack works around today.
+
+- **Fleet-level alerting.** The query proxy authenticates the signed-in user's cookie, so the control plane Grafana cannot evaluate alert rules server-side. A service identity for the proxy, or alert evaluation in the gateway, would allow fleet-wide rules; until then alerting is per cluster.
+- **Bundled `nvidia-gpu-operator` template, DCGM injection.** Expose `dcgm.env` so `DCGM_ENABLE_INJECTION_APIS=1` can be set for fault-injection tests on real hardware.
+- **Bundled `nvidia-gpu-operator` template.** A DCGM field-list parameter (or the six ClusterMAX fields in its default list and the ServiceMonitor on) would let this Stack stop carrying the operator's Argo CD spec inline.
+- **Bundled `fleet-observability-prometheus` and `fleet-observability-grafana`.** Rule files and Alertmanager on the backend, and `sidecar.alerts` plus an Editor group on Grafana, so fleet dashboards and rules can be provisioned from ConfigMaps and operators can edit.
+- **`platformHost`.** The certified-stack loader could fill it from `LOFT_HOST` as the bundled Grafana template does, and the Fleet Observability page could offer an Install action that creates the host StackInstance.
+- **Argo CD registration of the control plane cluster** goes through the Platform proxy URL; on a loft.host tunnel that takes the tunnel down. An in-cluster registration option would remove the only operational hazard the host Stack has.
+- **Collector behavior.** kubelet and cAdvisor scrapes fail on shared-node clusters, and collectors keep a stale gateway endpoint and CA after a Secret refresh until restarted. A shared-node collector also cannot reach a `ClusterIP` connector without the template's DNS mapping; the delivered endpoint could instead be an address the cluster can resolve.
+- **Integrations by default.** Observability and Argo CD still have to be switched on in every cluster template. With a fleet default connector present, Platform could enable `integrations.observability` for new clusters (and the project could carry `deploy.stacks` defaults), leaving operators nothing to add to their templates.
+- **Run:ai collision.** The certified Run:ai Stack also installs kube-prometheus-stack into `monitoring`; a cluster running both needs one Platform-owned monitoring task.
+- **Health checks that need more than a Stack.** Pairwise `ib_write_bw` across nodes, nvbandwidth, TinyMeg2 and Megatron convergence, dmesg and syslog shipping (Promtail), and a results exporter instead of Job status.
+
+## Known limitations
+
+- **Platform 5.0 or later only.** The Stack is excluded from 4.x bundles through `min-platform-version`. There is no 4.x path.
+- **The control plane cluster's own metrics are not collected.** Credential delivery exists only for clusters with a vCluster control plane, and an Argo CD task cannot be made optional. To collect the control plane cluster, create a `metrics-writer` access key with `spec.scope.clusters`, store it as the `metrics-writer` Secret in `observability` with keys `endpoint`, `token` and `ca.crt`, and deploy the bundled `cluster-collector` template to the control plane cluster.
+- **The host Stack needs a Platform with a real ingress host.** Its tasks are Argo CD Applications targeting the control plane cluster, so Platform registers that cluster in Argo CD through the Platform proxy URL, and Argo CD's controller caches the whole control plane cluster through it. On a Platform reached through a loft.host tunnel that traffic takes the tunnel down within minutes. Use the host Stack only where the Platform URL is served by an ingress on the control plane cluster.
+- **Fixed destination for the host Stack.** The bundled Prometheus and Grafana templates create AppInstances in `p-default` for `loft-cluster`. Other control plane clusters or projects are not supported by this Stack.
+- **One fleet default connector.** The `connector` task refuses when another Secret carries `platform.vcluster.com/fleet-observability-connector: "true"`. Remove it or install with its `connectorId`.
+- **Shared-node clusters on other control plane clusters** cannot use a `ClusterIP` connector; use `LoadBalancer`.
+- **Metrics only at the fleet level.** Logs (`collectLogs` on the collector) are not part of this version. Alerting exists per cluster (Tenant monitoring and alerting); the fleet backend's Alertmanager stays disabled and fleet Grafana users other than the admin group are Viewers.
+- **Collectors read the delivered endpoint and CA once, at start.** Platform refreshes the `metrics-writer` Secret when the gateway's address or certificate changes, for example after the host Stack is reinstalled, but a running collector keeps the old values (the token is re-read on every request). Restart the collectors in every cluster after such a change: `kubectl -n observability rollout restart daemonset/otel-daemon-agent deployment/otel-deploy`. The symptom is `Exporting failed` in the collector log while the gateway shows no denied requests.
+- **Delivery to a cluster created before the host Stack takes up to ten minutes.** The cluster's delivery loop backs off to its ten-minute interval after Platform refuses a connector that does not exist yet. The collector StackInstance can report Degraded on its task deadline meanwhile; it returns to Healthy on its own once the Secret arrives and the collector pods start (observed: Secret delivered about five minutes after the gateway came up, StackInstance Healthy about seven minutes later).
+- **kubelet and cAdvisor scrapes fail on shared-node clusters.** The bundled collector's per-node jobs target the node by name on port 10250, and a shared-node cluster cannot resolve the control plane cluster's node names. Node-level CPU, memory and filesystem still arrive through the collector's host metrics preset. The `vcluster-etcd` job also logs scrape failures on clusters that do not use etcd as the backing store; the `vcluster-kine` job covers them. Both are bundled-template behaviors, not Stack parameters.
+- **Tenant monitoring is per cluster and sized small.** Prometheus requests 100m CPU and 512Mi, Grafana 50m and 128Mi, retention 10 days. A GPU cluster running the Run:ai Stack gets a second kube-prometheus-stack in the same namespace; turn `tenantMonitoring` off there.
+- **The health-check images are pinned, two of them community-maintained.** `dcgmi diag` uses NVIDIA's DCGM image; nccl-tests and perftest come from CoreWeave's public image; gpu-burn from oguzpastirmaci/gpu-burn. All are App parameters for operators with their own registry.
+- **No automatic cordon on passive GPU faults.** The Stack alerts on XID, ECC, PCIe and thermal signals and cordons only nodes that fail an active check. NVSentinel, which cordons a node on a detected fault, is a separate project and is not installed by this Stack.
+- **dcgm-exporter does not reload its field list.** Changing the DCGM field list on a running cluster updates the ConfigMap but the exporter keeps the old set until its DaemonSet is restarted: `kubectl -n gpu-operator rollout restart daemonset/nvidia-dcgm-exporter`. New installs are unaffected.
+- **dcgm-exporter and gpud report the same GPUs** under different metric families. Use one family per query.
+
+## Test changes
+
+```bash
+./certified-stacks/fleet-observability/test-certified-manifests.sh
+```
+
+Needs Python 3 with PyYAML and Helm. The script checks parameter wiring across the StackTemplates, Apps, tenant templates and examples, the task graph, timeouts, that every bundled template is called only with parameters it declares, and renders both Apps through `helm template` with the values the Stacks pass. CI runs it and a server-side dry run against vCluster Platform 5.x; see `.github/workflows/validate.yml`.
+
+Before proposing changes, test on a non-production Platform 5.x: install, create a cluster from the tenant template, query metrics through the gateway, update a parameter, and delete the cluster.
