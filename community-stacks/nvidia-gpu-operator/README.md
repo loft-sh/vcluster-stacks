@@ -295,7 +295,7 @@ the Stack parameters through `deploy.stacks`, to this Stack and to the NVSentine
 | `gpuDriverMode` | `auto` | `device-plugin`, `dra`, or `auto` to keep an existing GPU Operator's mode. See [GPU driver mode](#gpu-driver-mode). |
 | `driverPreinstalled` | `false` | `true` when the node image has the NVIDIA driver. GPU Operator skips the driver. |
 | `waitForClusterPolicy` | `false` | `true` also waits for every GPU Operator operand (`ClusterPolicy`, or `GPUCluster` with DRA) |
-| `gpuOperatorVersion` | `v26.7.2` | GPU Operator chart version. DRA mode needs v26.7.0 or later. |
+| `gpuOperatorVersion` | `v26.7.3` | GPU Operator chart version. DRA mode needs v26.7.0 or later. |
 | `nvsentinel*` | | Parameters of the [NVSentinel Certified Stack](../../certified-stacks/nvsentinel/), which the template also installs. `nvsentinelCordon` is its `cordon`, and so on. |
 
 The StackTemplate declares the Stack parameters: `argoProject`, `cpuNodePool`, `cpuNodeSelector`,

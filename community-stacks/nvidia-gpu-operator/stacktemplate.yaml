@@ -122,7 +122,7 @@ spec:
       required: true
       section: Versions
       # renovate: datasource=helm depName=gpu-operator registryUrl=https://helm.ngc.nvidia.com/nvidia
-      defaultValue: v26.7.2
+      defaultValue: v26.7.3
   # Values the gate publishes, readable from the StackInstance outputs subresource.
   publishedOutputs:
     - name: gpudrivermode
