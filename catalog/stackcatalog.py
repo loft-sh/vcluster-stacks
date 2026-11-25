@@ -5,6 +5,8 @@
                      or only those under the given files and folders.
   build              Check the whole repository, then write one <entry name>.tgz per entry and
                      index.json into an output folder.
+  release-order      Find the release whose index.json the build of a tag takes as previous index,
+                     or refuse the tag. Used by the release workflow before build.
 
 See catalog/README.md for the rules. The Platform reads the same files in Go, so the rules for
 paths, globs, links, icons and the content hash must stay the same on both sides.
@@ -53,6 +55,7 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 SVG_ROOT = "{http://www.w3.org/2000/svg}svg"
 XML_ENCODING = re.compile(r"""\A\ufeff?<\?xml\s[^>]*?\bencoding\s*=\s*["']([^"']*)["']""")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+RELEASE_TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 CONTENT_HASH = re.compile(r"sha256:[0-9a-f]{64}")
 
 INDEX_SCHEMA_VERSION = 1
@@ -722,6 +725,79 @@ def build(root: Path, catalog_version: str, date: str, previous_index: Path | No
     return written
 
 
+# ---------- release order ----------
+
+class OrderRefused(Exception):
+    """The release workflow must not build files for this tag."""
+
+
+def tag_key(tag: str) -> tuple[int, int, int] | None:
+    match = RELEASE_TAG.fullmatch(tag)
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def read_release_list(path: Path) -> dict[str, bool]:
+    """Read the release list: one line per published release, its tag, a tab, and true or false.
+
+    true means the release has index.json. A failed or queued run leaves a release without it.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
+        raise CatalogError(f"--releases {path}: {err}") from None
+    releases = {}
+    # Only "\n" ends a line: splitlines() would also split a tag name at characters git
+    # allows in tags, such as U+2028, and one odd test tag would then stop every release.
+    for number, line in enumerate(text.removesuffix("\n").split("\n") if text else [], start=1):
+        fields = line.split("\t")
+        if len(fields) != 2 or fields[1] not in ("true", "false"):
+            raise OrderRefused(f"line {number} of the release list is not a tag, a tab, and true or false")
+        releases[fields[0]] = fields[1] == "true"
+    return releases
+
+
+def release_order(tag: str, releases: dict[str, bool]) -> tuple[str, str]:
+    """Return the release whose index.json the build of tag takes as previous index, and a summary.
+
+    It raises OrderRefused when the files of tag would be wrong.
+    """
+    key = tag_key(tag)
+    if key is None:
+        raise OrderRefused(f"the tag {tag} is not vMAJOR.MINOR.PATCH")
+    # Other tags, such as test tags, are not catalog releases.
+    others = {other: has_index for other, has_index in releases.items() if other != tag and tag_key(other)}
+
+    previous = ""
+    below = sorted((other for other in others if tag_key(other) < key), key=tag_key)
+    if below:
+        previous = below[-1]
+        if not others[previous]:
+            # Without the previous index every entry would look changed. That is right
+            # only for the first release with files.
+            older = [other for other in below if others[other]]
+            if older:
+                raise OrderRefused(
+                    f"{previous} has no index.json, but the older release {older[-1]} has one. "
+                    f"Run the workflow for {previous} first, then for this tag again.")
+            previous = ""
+
+    # A tag stays new until its release has index.json. A release made in the web page
+    # already exists when this runs, and must still be checked.
+    is_new = not releases.get(tag, False)
+    if is_new:
+        # The Platform never applies a catalog older than the one an entry came from.
+        # A release without index.json is ignored here: when its run failed, the
+        # workflow can still run for it after a higher release appeared.
+        with_index = [other for other, has_index in others.items() if has_index]
+        if with_index:
+            highest = max(with_index, key=tag_key)
+            if tag_key(highest) >= key:
+                raise OrderRefused(
+                    f"{tag} is not higher than the release {highest}. No file was built. "
+                    f"Delete the release {tag} and its tag.")
+    return previous, f"Tag {tag}: new={str(is_new).lower()}, previous index from {previous or 'none'}"
+
+
 # ---------- command line ----------
 
 def report(problems: Problems) -> None:
@@ -742,18 +818,35 @@ def main(argv: list[str] | None = None) -> int:
     build_parser.add_argument("--date", required=True, help="the release date, YYYY-MM-DD")
     build_parser.add_argument("--previous-index", type=Path, help="index.json of the previous release")
     build_parser.add_argument("--output", type=Path, required=True, help="an empty or new folder")
+    order_parser = commands.add_parser("release-order",
+                                       help="find the previous release of a tag, or refuse the tag")
+    order_parser.add_argument("--tag", required=True, help="the release tag, for example v1.3.0")
+    order_parser.add_argument("--releases", type=Path, required=True,
+                              help="one line per published release: its tag, a tab, and true or false for index.json")
     args = parser.parse_args(argv)
 
-    missing = missing_prerequisites()
-    if missing:
-        print("cannot run: missing prerequisite(s)", file=sys.stderr)
-        for item in missing:
-            print(f"  - {item}", file=sys.stderr)
-        return 2
+    # release-order uses only the standard library, so the release workflow can refuse a
+    # tag before it installs anything.
+    if args.command != "release-order":
+        missing = missing_prerequisites()
+        if missing:
+            print("cannot run: missing prerequisite(s)", file=sys.stderr)
+            for item in missing:
+                print(f"  - {item}", file=sys.stderr)
+            return 2
 
     problems = Problems()
     root = args.root
     try:
+        if args.command == "release-order":
+            try:
+                previous, summary = release_order(args.tag, read_release_list(args.releases))
+            except OrderRefused as err:
+                print(f"error: {err}", file=sys.stderr)
+                return 1
+            print(summary, file=sys.stderr)
+            print(f"previous={previous}")
+            return 0
         if args.command == "check":
             paths = args.paths or default_stack_folders(root)
             for path in paths:
