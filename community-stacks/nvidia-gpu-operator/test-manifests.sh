@@ -331,9 +331,9 @@ for mode, facts in DISCOVER_FACTS.items():
         if value not in discover_manifests:
             fail(f"apps/: {DISCOVER} never writes {key}={value!r} for {mode}; the test's DISCOVER_FACTS and the Job disagree")
 
-# NVSentinel moved to the nvsentinel Stack. A template for it here would deploy a second copy.
+# NVSentinel moved to the nvsentinel Certified Stack. A template for it here would deploy a second copy.
 if any("nvsentinel" in name for name in apps):
-    fail("apps/: NVSentinel belongs to community-stacks/nvsentinel, not to this Stack")
+    fail("apps/: NVSentinel belongs to certified-stacks/nvsentinel, not to this Stack")
 
 # --- StackTemplate -------------------------------------------------------------------------------
 st_path = root / "stacktemplate.yaml"
@@ -814,13 +814,14 @@ check_refs("virtualclustertemplate.yaml", vct["spec"]["template"], vct_params)
 for stack_var, p in stack_params.items():
     if stack_var in vct_params and "defaultValue" in p and str(p["defaultValue"]) != str(vct_params[stack_var].get("defaultValue")):
         fail(f"virtualclustertemplate.yaml: default {stack_var}={vct_params[stack_var].get('defaultValue')!r} disagrees with the StackTemplate's {p['defaultValue']!r}")
-# The template also deploys the nvsentinel Stack, from the directory next to this one. Its
+# The template also deploys the nvsentinel Certified Stack, from certified-stacks/nvsentinel. Its
 # parameters appear in the tenant form with an nvsentinel prefix, except the ones both Stacks share.
 NVS_STACK = "nvsentinel"
-nvs_path = root.parent / NVS_STACK / "stacktemplate.yaml"
-nvs_params = check_parameters(f"../{NVS_STACK}/stacktemplate.yaml", ((load(nvs_path) or [{}])[0].get("spec") or {}).get("parameters")) if nvs_path.exists() else {}
+NVS_DIR = f"certified-stacks/{NVS_STACK}"
+nvs_path = root.parent.parent / NVS_DIR / "stacktemplate.yaml"
+nvs_params = check_parameters(f"{NVS_DIR}/stacktemplate.yaml", ((load(nvs_path) or [{}])[0].get("spec") or {}).get("parameters")) if nvs_path.exists() else {}
 if not nvs_params:
-    fail(f"virtualclustertemplate.yaml: deploys the {NVS_STACK} Stack, but ../{NVS_STACK}/stacktemplate.yaml is missing")
+    fail(f"virtualclustertemplate.yaml: deploys the {NVS_STACK} Stack, but {NVS_DIR}/stacktemplate.yaml is missing")
 nvs_form = lambda v: "nvsentinel" + v[0].upper() + v[1:]
 for stack_var, p in nvs_params.items():
     form = stack_var if stack_var in stack_params else nvs_form(stack_var)

@@ -77,7 +77,7 @@
     {
       "customType": "regex",
       "description": "NVSentinel: chart and release versions pinned as parameter defaults",
-      "fileMatch": ["^community-stacks/nvsentinel/stacktemplate\\.yaml$", "^community-stacks/nvsentinel/apps/.+\\.yaml$"],
+      "fileMatch": ["^certified-stacks/nvsentinel/stacktemplate\\.yaml$", "^certified-stacks/nvsentinel/apps/.+\\.yaml$"],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: registryUrl=(?<registryUrl>\\S+))?\\s+defaultValue: [\"']?(?<currentValue>[^\\s\"']+)[\"']?"
       ]

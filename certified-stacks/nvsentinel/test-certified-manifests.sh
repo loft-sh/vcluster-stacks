@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Static checks for the NVSentinel Stack: the invariants the Platform does not validate
+# Static checks for the NVSentinel Certified Stack: the invariants the Platform does not validate
 # for you. Modeled on community-stacks/nvidia-gpu-operator/test-manifests.sh.
 #
-#   ./test-manifests.sh
+#   ./test-certified-manifests.sh
 #
 # Renders the graph the way the Platform would, for the default parameters and for a variant that
 # takes the other branch of every conditional: StackTemplate tasks, then each referenced
@@ -294,6 +294,8 @@ for path in sorted((root / "apps").glob("*.yaml")):
         continue
     doc = docs[0]
     common(path, doc, ("ArgoCDApplicationTemplate", "App"))
+    if "vcluster.com/certified" in (doc["metadata"].get("annotations") or {}):
+        fail(f"{rel(path)}: the certified annotation belongs on the StackTemplate only")
     name = doc["metadata"]["name"]
     stem = re.sub(r"^\d+-", "", path.stem)
     if name != f"{PREFIX}-{stem}":
@@ -362,8 +364,8 @@ st = (load(st_path) or [{}])[0]
 common(st_path, st, "StackTemplate")
 if st["metadata"]["name"] != STACK:
     fail(f"stacktemplate.yaml: expected StackTemplate {STACK}")
-if (st["metadata"].get("annotations") or {}).get("vcluster.com/certified"):
-    fail("stacktemplate.yaml: a community stack must not carry vcluster.com/certified")
+if (st["metadata"].get("annotations") or {}).get("vcluster.com/certified") != "true":
+    fail('stacktemplate.yaml: missing annotation vcluster.com/certified: "true"')
 spec = st["spec"]
 stack_params = check_parameters("stacktemplate.yaml", spec.get("parameters"))
 tasks = {t["name"]: t for t in spec.get("tasks") or []}

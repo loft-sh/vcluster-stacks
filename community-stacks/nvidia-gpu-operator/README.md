@@ -2,7 +2,7 @@
 
 > [!NOTE]
 > [NVSentinel](https://github.com/NVIDIA/NVSentinel) has moved out of this Stack into the
-> [NVSentinel Stack](../nvsentinel/). If your instance still runs the NVSentinel that earlier
+> [NVSentinel Certified Stack](../../certified-stacks/nvsentinel/). If your instance still runs the NVSentinel that earlier
 > versions of this Stack installed, follow
 > [Upgrade from a version that included NVSentinel](#upgrade-from-a-version-that-included-nvsentinel)
 > before you apply this version.
@@ -266,7 +266,7 @@ readiness at the Stack level.
 | [apps/02-gate.yaml](apps/02-gate.yaml) | App `nvidia-gpu-operator-gate`, the reusable readiness gate |
 | [apps/03-gpu-smoke-test.yaml](apps/03-gpu-smoke-test.yaml) | App `nvidia-gpu-operator-gpu-smoke-test` |
 | [nodeprofiles.yaml](nodeprofiles.yaml) | NodeProfiles for the CPU services pool and the GPU pool |
-| [virtualclustertemplate.yaml](virtualclustertemplate.yaml) | VirtualClusterTemplate `nvidia-gpu-operator-private-nodes`: both pools, the Argo CD integration, and this Stack and the [NVSentinel Stack](../nvsentinel/) through `deploy.stacks` |
+| [virtualclustertemplate.yaml](virtualclustertemplate.yaml) | VirtualClusterTemplate `nvidia-gpu-operator-private-nodes`: both pools, the Argo CD integration, and this Stack and the [NVSentinel Certified Stack](../../certified-stacks/nvsentinel/) through `deploy.stacks` |
 | [example/stackinstance.yaml](example/stackinstance.yaml) | StackInstance for an existing tenant cluster |
 | [test-manifests.sh](test-manifests.sh) | Static and render checks |
 
@@ -296,7 +296,7 @@ the Stack parameters through `deploy.stacks`, to this Stack and to the NVSentine
 | `driverPreinstalled` | `false` | `true` when the node image has the NVIDIA driver. GPU Operator skips the driver. |
 | `waitForClusterPolicy` | `false` | `true` also waits for every GPU Operator operand (`ClusterPolicy`, or `GPUCluster` with DRA) |
 | `gpuOperatorVersion` | `v26.7.2` | GPU Operator chart version. DRA mode needs v26.7.0 or later. |
-| `nvsentinel*` | | Parameters of the [NVSentinel Stack](../nvsentinel/), which the template also installs. `nvsentinelCordon` is its `cordon`, and so on. |
+| `nvsentinel*` | | Parameters of the [NVSentinel Certified Stack](../../certified-stacks/nvsentinel/), which the template also installs. `nvsentinelCordon` is its `cordon`, and so on. |
 
 The StackTemplate declares the Stack parameters: `argoProject`, `cpuNodePool`, `cpuNodeSelector`,
 `gpuNodeSelector`, `minGPUs`, `gpuDriverMode`, `driverPreinstalled`, `waitForClusterPolicy` and
@@ -330,9 +330,10 @@ with `vcluster platform connect management`.
 kubectl apply -f community-stacks/nvidia-gpu-operator/nodeprofiles.yaml \
   -f community-stacks/nvidia-gpu-operator/apps/ \
   -f community-stacks/nvidia-gpu-operator/stacktemplate.yaml
-# 2. Only for the cluster template, which also installs NVSentinel: the NVSentinel Stack.
-kubectl apply -f community-stacks/nvsentinel/apps/ \
-  -f community-stacks/nvsentinel/stacktemplate.yaml
+# 2. Only for the cluster template, which also installs NVSentinel: the NVSentinel Certified
+#    Stack. Skip this step if your Platform release already bundles it.
+kubectl apply -f certified-stacks/nvsentinel/apps/ \
+  -f certified-stacks/nvsentinel/stacktemplate.yaml
 # 3. The cluster template that provisions both pools and installs both Stacks.
 kubectl apply -f community-stacks/nvidia-gpu-operator/virtualclustertemplate.yaml
 ```
@@ -478,7 +479,7 @@ containers:
 
 Earlier versions of this Stack installed NVSentinel themselves, as an `nvsentinel` task in
 dry-run monitoring mode. That task is gone, and NVSentinel is now the
-[NVSentinel Stack](../nvsentinel/).
+[NVSentinel Certified Stack](../../certified-stacks/nvsentinel/).
 
 Applying the new StackTemplate does not remove the old NVSentinel by itself. A StackInstance
 keeps the application of a removed task unless its `prunePolicy` is `Prune`, and instances
@@ -517,7 +518,7 @@ remove the old one first:
    kubectl delete argocdapplicationtemplate nvidia-gpu-operator-nvsentinel
    ```
 
-4. Install the [NVSentinel Stack](../nvsentinel/README.md#install). It cordons faulty GPU nodes
+4. Install the [NVSentinel Certified Stack](../../certified-stacks/nvsentinel/README.md#install). It cordons faulty GPU nodes
    by default, which the old dry-run installation never did, and that needs cert-manager. Set
    `cordon: "false"` to keep monitoring only.
 

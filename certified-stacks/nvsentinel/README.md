@@ -1,4 +1,4 @@
-# NVSentinel Community Stack
+# NVSentinel Certified Stack
 
 This Stack adds [NVSentinel](https://github.com/NVIDIA/NVSentinel) to a cluster that already runs
 the [NVIDIA GPU Operator](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/).
@@ -12,18 +12,21 @@ NVSentinel watches GPU health through DCGM and the kernel log, and acts on a fau
 See [Fault handling](#fault-handling) for what each step does and needs.
 
 The GPU Operator is a prerequisite, not part of the Stack. It can come from the
-[NVIDIA GPU Operator Stack](../nvidia-gpu-operator/), from Helm, or from anything else. The Stack
+[NVIDIA GPU Operator Community Stack](../../community-stacks/nvidia-gpu-operator/), from Helm, or from anything else. The Stack
 reads how the GPU Operator exposes GPUs from the cluster and follows it.
 
 NVSentinel itself is installed through Argo CD. A task that resolves the GPU driver mode, two
 readiness gates and the Slinky drainer are vCluster Platform Apps. Their Jobs run the vCluster
 Platform image the Platform already uses.
 
-The files in this directory are the source manifests, an example and the checks for the
-`nvsentinel` StackTemplate.
+The files in this directory are the source manifests, an example and the checks used to build
+and validate the bundled `nvsentinel` StackTemplate.
 
 > [!IMPORTANT]
-> This Stack is not marked `vcluster.com/certified`, and vCluster Platform does not bundle it.
+> This is a Certified Stack. Its StackTemplate carries the `vcluster.com/certified: "true"`
+> annotation, and vCluster Platform bundles it and its Apps. To install it, use the copy your
+> Platform release bundles, as described in [Use a Certified Stack](../../README.md#use-a-certified-stack).
+> Apply the sources in this directory only to develop or test a change.
 
 ## Contents
 
@@ -87,7 +90,7 @@ NVSentinel never collects GPU metadata, and it watches a DCGM Service that does 
 
 Set `device-plugin` or `dra` explicitly to skip detection. Do that when the GPU Operator is
 installed at the same time as this Stack, so its CR may not exist yet when `discover` runs. The
-[cluster template](../nvidia-gpu-operator/virtualclustertemplate.yaml) of the NVIDIA GPU Operator
+[cluster template](../../community-stacks/nvidia-gpu-operator/virtualclustertemplate.yaml) of the NVIDIA GPU Operator
 Stack does this.
 
 `auto` decides once, when `discover` first runs. Change a parameter of the `discover` task, such
@@ -117,7 +120,7 @@ because a DaemonSet that schedules no pods yet has already finished rolling out.
 On a cluster where the GPU Operator is already healthy, both gates pass on their first check.
 `gpuready` has a 1380 second budget for a cluster where GPU nodes are still joining.
 
-The gate App is a copy of the [NVIDIA GPU Operator Stack's gate](../nvidia-gpu-operator/apps/02-gate.yaml)
+The gate App is a copy of the [NVIDIA GPU Operator Stack's gate](../../community-stacks/nvidia-gpu-operator/apps/02-gate.yaml)
 under this Stack's names, so either Stack installs without the other.
 
 ### Node placement
@@ -131,7 +134,7 @@ under this Stack's names, so either Stack installs without the other.
 Both selectors are required and have no default. Set `cpuNodeSelector` and `gpuNodeSelector` to
 comma-separated `key=value` pairs, such as `foo.acme.corp/gpu-node=true`. Use the same GPU
 selector as the GPU Operator, so NVSentinel's agents run where the GPUs are. The
-[NVIDIA GPU Operator Stack's cluster template](../nvidia-gpu-operator/virtualclustertemplate.yaml)
+[NVIDIA GPU Operator Stack's cluster template](../../community-stacks/nvidia-gpu-operator/virtualclustertemplate.yaml)
 passes the labels its NodeProfiles set.
 
 Both selectors take `key=value` pairs only, and `discover` fails on anything else, including an
@@ -446,7 +449,7 @@ nodes, or clean up by hand after the change:
 | [apps/02-slinky-drainer.yaml](apps/02-slinky-drainer.yaml) | App `nvsentinel-slinky-drainer`, NVSentinel's Slinky drainer |
 | [apps/03-nvsentinel.yaml](apps/03-nvsentinel.yaml) | ArgoCDApplicationTemplate `nvsentinel-nvsentinel` |
 | [example/stackinstance.yaml](example/stackinstance.yaml) | StackInstance for an existing cluster |
-| [test-manifests.sh](test-manifests.sh) | Static and render checks |
+| [test-certified-manifests.sh](test-certified-manifests.sh) | Static and render checks that CI runs on every change in this directory |
 
 The `apps/` file numbers are a topological order of the task graph. Every object carries the
 label `app.kubernetes.io/part-of: nvsentinel-stack`.
@@ -476,35 +479,39 @@ another team.
 
 ## Install
 
-All commands below go to the Platform **management API**, not to a cluster. Get a kubeconfig
-with `vcluster platform connect management`.
+vCluster Platform bundles the `nvsentinel` StackTemplate, its Apps and its
+ArgoCDApplicationTemplate. Check the [requirements](#requirements) on the cluster first: the GPU
+Operator, cert-manager unless you set `cordon: "false"`, and nodes that match the selectors.
+
+UI: **Stacks > Install Stack > "NVIDIA NVSentinel"** on the cluster.
+
+To install from a StackInstance instead, set `destination.virtualCluster.name` in the example and
+apply it in the project namespace. All commands below go to the Platform **management API**, not
+to a cluster. Get a kubeconfig with `vcluster platform connect management`.
+
+```bash
+kubectl apply -n p-default -f certified-stacks/nvsentinel/example/stackinstance.yaml
+```
+
+To test a change to this directory before the Platform bundles it, apply the sources first. They
+replace the bundled templates of the same names, so do this on a non-production Platform only:
 
 ```bash
 # The ArgoCDApplicationTemplate, the Apps and the StackTemplate.
-kubectl apply -f community-stacks/nvsentinel/apps/ \
-  -f community-stacks/nvsentinel/stacktemplate.yaml
+kubectl apply -f certified-stacks/nvsentinel/apps/ \
+  -f certified-stacks/nvsentinel/stacktemplate.yaml
 ```
-
-Check the [requirements](#requirements) on the cluster: the GPU Operator, cert-manager unless you
-set `cordon: "false"`, and nodes that match the selectors. Then set
-`destination.virtualCluster.name` in the example and apply it in the project namespace:
-
-```bash
-kubectl apply -n p-default -f community-stacks/nvsentinel/example/stackinstance.yaml
-```
-
-UI: **Stacks > Install Stack > "NVIDIA NVSentinel"** on the cluster.
 
 The example sets `prunePolicy: Prune`. Without it, a later version of this Stack that removes a
 task would leave that task's application running.
 
 To create a new cluster with the GPU Operator and NVSentinel together, use the
-[NVIDIA GPU Operator Stack's cluster template](../nvidia-gpu-operator/README.md#install), which
+[NVIDIA GPU Operator Stack's cluster template](../../community-stacks/nvidia-gpu-operator/README.md#install), which
 deploys both Stacks.
 
 If the cluster still runs the NVSentinel that earlier versions of the NVIDIA GPU Operator Stack
 installed, remove that one first. Follow
-[Upgrade from a version that included NVSentinel](../nvidia-gpu-operator/README.md#upgrade-from-a-version-that-included-nvsentinel).
+[Upgrade from a version that included NVSentinel](../../community-stacks/nvidia-gpu-operator/README.md#upgrade-from-a-version-that-included-nvsentinel).
 Two installations in the `nvsentinel` namespace would overwrite each other.
 
 ## Verify
@@ -625,7 +632,8 @@ is still open. These remain:
 
 The GPU Operator is not touched.
 
-When no instance references them, remove the templates from the Platform:
+The bundled templates stay in the Platform. If you applied the sources from this directory to test
+a change, remove them when no instance references them:
 
 ```bash
 kubectl delete apps,argocdapplicationtemplates,stacktemplates -l app.kubernetes.io/part-of=nvsentinel-stack
@@ -657,6 +665,8 @@ kubectl delete apps,argocdapplicationtemplates,stacktemplates -l app.kubernetes.
   Operator or cert-manager is not there yet, fix the cluster and run the task again, as described
   under [Troubleshooting](#troubleshooting).
 - The namespaces `nvsentinel` and `nvsentinel-stack` are fixed in the templates.
+- To customize the Stack beyond its parameters, copy the StackTemplate as described in the
+  [repository README](../../README.md#use-a-certified-stack).
 - The gate App is a copy of the NVIDIA GPU Operator Stack's. A fix to one has to be made in both;
   the checks fail when the two Apps differ in anything but their names.
 - In DRA mode, the `gpuready` count includes every ResourceSlice of the `gpu.nvidia.com` driver.
@@ -725,7 +735,7 @@ kubectl delete apps,argocdapplicationtemplates,stacktemplates -l app.kubernetes.
 - **NVSentinel resources keep changing back, or Argo CD reports a shared resource.** A second
   Argo CD Application manages the `nvsentinel` namespace, usually the one earlier versions of the
   NVIDIA GPU Operator Stack installed. See
-  [Upgrade from a version that included NVSentinel](../nvidia-gpu-operator/README.md#upgrade-from-a-version-that-included-nvsentinel).
+  [Upgrade from a version that included NVSentinel](../../community-stacks/nvidia-gpu-operator/README.md#upgrade-from-a-version-that-included-nvsentinel).
 - **Chart or image download failures.** Check registry and repository access from Argo CD and
   the workers. Local rendering does not prove that the deployed cluster can pull artifacts.
 
@@ -734,7 +744,7 @@ kubectl delete apps,argocdapplicationtemplates,stacktemplates -l app.kubernetes.
 From the repository root (bash 4 or later, python3 with PyYAML and helm):
 
 ```bash
-./community-stacks/nvsentinel/test-manifests.sh
+./certified-stacks/nvsentinel/test-certified-manifests.sh
 ```
 
 The script renders the Stack for several parameter sets and checks what the Platform does not
