@@ -5,7 +5,7 @@
 # smoke test are app tasks: Platform Apps whose manifests live in apps/, and whose Jobs run the
 # vCluster Platform image (.Values.__image__), so the Stack needs no image or chart of its own.
 #
-# NVSentinel is not part of this Stack. It is the nvsentinel Stack in community-stacks/nvsentinel,
+# NVSentinel is not part of this Stack. It is the nvsentinel Certified Stack in certified-stacks/nvsentinel,
 # which installs on top of this one or of any other GPU Operator install. An instance created
 # before the split still owns an NVSentinel Application: see the README's Upgrade section.
 #

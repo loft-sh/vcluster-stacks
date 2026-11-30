@@ -20,10 +20,10 @@ on:
       - 'certified-stacks/nvidia-dynamo/**'
       - 'certified-stacks/saturn/**'
       - 'certified-stacks/nvidia-nvke-mgmt/**'
+      - 'certified-stacks/nvsentinel/**'
       - 'community-stacks/openclaw/**'
       - 'community-stacks/metered-inference/**'
       - 'community-stacks/nvidia-gpu-operator/**'
-      - 'community-stacks/nvsentinel/**'
       - 'community-stacks/radar/**'
       - '.github/workflows/validate.yml'
   pull_request:
@@ -33,10 +33,10 @@ on:
       - 'certified-stacks/nvidia-dynamo/**'
       - 'certified-stacks/saturn/**'
       - 'certified-stacks/nvidia-nvke-mgmt/**'
+      - 'certified-stacks/nvsentinel/**'
       - 'community-stacks/openclaw/**'
       - 'community-stacks/metered-inference/**'
       - 'community-stacks/nvidia-gpu-operator/**'
-      - 'community-stacks/nvsentinel/**'
       - 'community-stacks/radar/**'
       - '.github/workflows/validate.yml'
 
@@ -87,14 +87,14 @@ jobs:
         run: ./certified-stacks/saturn/test-certified-manifests.sh
       - name: Check NVIDIA NVKE management plane manifests
         run: ./certified-stacks/nvidia-nvke-mgmt/test-certified-manifests.sh
+      - name: Check NVSentinel manifests
+        run: ./certified-stacks/nvsentinel/test-certified-manifests.sh
       - name: Check OpenClaw manifests
         run: ./community-stacks/openclaw/test-manifests.sh
       - name: Check metered inference manifests
         run: ./community-stacks/metered-inference/test-manifests.sh
       - name: Check NVIDIA GPU Operator manifests
         run: ./community-stacks/nvidia-gpu-operator/test-manifests.sh
-      - name: Check NVSentinel manifests
-        run: ./community-stacks/nvsentinel/test-manifests.sh
       - name: Check Radar manifests
         run: ./community-stacks/radar/test-manifests.sh
       - name: Start vCluster Platform
@@ -150,10 +150,10 @@ jobs:
             certified-stacks/nvidia-dynamo
             certified-stacks/saturn
             certified-stacks/nvidia-nvke-mgmt
+            certified-stacks/nvsentinel
             community-stacks/openclaw
             community-stacks/metered-inference
             community-stacks/nvidia-gpu-operator
-            community-stacks/nvsentinel
             community-stacks/radar
           )
           # NUL-separated *.yaml/*.yml files under $1 whose top-level documents are Platform

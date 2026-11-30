@@ -1,8 +1,9 @@
 # Creates a tenant cluster with private nodes in two fixed pools and installs two Stacks into it
-# through deploy.stacks: nvidia-gpu-operator from this directory, and nvsentinel from
-# community-stacks/nvsentinel.
+# through deploy.stacks: nvidia-gpu-operator from this directory, and the nvsentinel Certified Stack
+# from certified-stacks/nvsentinel.
 #
-# Apply nodeprofiles.yaml and both Stacks' apps/ and stacktemplate.yaml before this template.
+# Apply nodeprofiles.yaml and both Stacks' apps/ and stacktemplate.yaml before this template, unless
+# your vCluster Platform release already bundles the nvsentinel StackTemplate and its Apps.
 # NVSentinel cordons faulty GPU nodes by default, which needs cert-manager in the cluster;
 # set nvsentinelCordon to false for monitoring only.
 #

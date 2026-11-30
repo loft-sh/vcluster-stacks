@@ -2,7 +2,7 @@
 # already runs the NVIDIA GPU Operator.
 #
 # The GPU Operator is a prerequisite, not part of the Stack. It can come from the
-# nvidia-gpu-operator Stack, from Helm, or from anywhere else: the discover task reads the driver
+# nvidia-gpu-operator Community Stack (community-stacks/nvidia-gpu-operator), from Helm, or from anywhere else: the discover task reads the driver
 # mode from the GPU Operator's own CR, and the DCGM names follow from the mode.
 #
 # Two kinds of task. NVSentinel is an argoCDApplication task: Argo CD owns its reconciliation once
@@ -43,6 +43,8 @@ apiVersion: management.loft.sh/v1
 kind: StackTemplate
 metadata:
   name: nvsentinel
+  annotations:
+    vcluster.com/certified: "true"
   labels:
     app.kubernetes.io/part-of: nvsentinel-stack
 spec:
