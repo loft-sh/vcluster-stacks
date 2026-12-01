@@ -20,9 +20,11 @@ on:
       - 'certified-stacks/nvidia-dynamo/**'
       - 'certified-stacks/saturn/**'
       - 'certified-stacks/nvidia-nvke-mgmt/**'
+      - 'certified-stacks/nvsentinel/**'
       - 'community-stacks/openclaw/**'
       - 'community-stacks/metered-inference/**'
       - 'community-stacks/nvidia-gpu-operator/**'
+      - 'community-stacks/radar/**'
       - 'community-stacks/agent-sandboxes/**'
       - '.github/workflows/validate.yml'
   pull_request:
@@ -32,9 +34,11 @@ on:
       - 'certified-stacks/nvidia-dynamo/**'
       - 'certified-stacks/saturn/**'
       - 'certified-stacks/nvidia-nvke-mgmt/**'
+      - 'certified-stacks/nvsentinel/**'
       - 'community-stacks/openclaw/**'
       - 'community-stacks/metered-inference/**'
       - 'community-stacks/nvidia-gpu-operator/**'
+      - 'community-stacks/radar/**'
       - 'community-stacks/agent-sandboxes/**'
       - '.github/workflows/validate.yml'
 
@@ -76,7 +80,7 @@ jobs:
       - name: Set up manifest validation prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install --yes ripgrep python3-yaml
+          sudo apt-get install --yes ripgrep python3-yaml jq
       - name: Render Run:ai manifests
         run: ./certified-stacks/run-ai/render.sh --check
       - name: Check NVIDIA Dynamo manifests
@@ -85,12 +89,16 @@ jobs:
         run: ./certified-stacks/saturn/test-certified-manifests.sh
       - name: Check NVIDIA NVKE management plane manifests
         run: ./certified-stacks/nvidia-nvke-mgmt/test-certified-manifests.sh
+      - name: Check NVSentinel manifests
+        run: ./certified-stacks/nvsentinel/test-certified-manifests.sh
       - name: Check OpenClaw manifests
         run: ./community-stacks/openclaw/test-manifests.sh
       - name: Check metered inference manifests
         run: ./community-stacks/metered-inference/test-manifests.sh
       - name: Check NVIDIA GPU Operator manifests
         run: ./community-stacks/nvidia-gpu-operator/test-manifests.sh
+      - name: Check Radar manifests
+        run: ./community-stacks/radar/test-manifests.sh
       - name: Check Agent Sandboxes manifests
         run: ./community-stacks/agent-sandboxes/test-manifests.sh
       - name: Start vCluster Platform
@@ -146,9 +154,11 @@ jobs:
             certified-stacks/nvidia-dynamo
             certified-stacks/saturn
             certified-stacks/nvidia-nvke-mgmt
+            certified-stacks/nvsentinel
             community-stacks/openclaw
             community-stacks/metered-inference
             community-stacks/nvidia-gpu-operator
+            community-stacks/radar
             community-stacks/agent-sandboxes
           )
           # NUL-separated *.yaml/*.yml files under $1 whose top-level documents are Platform
