@@ -1,8 +1,21 @@
 # Agent Sandbox on a tenant cluster with private nodes, with Calico as the CNI.
 #
-# PREREQUISITE (tenant cluster config, set at creation time):
-# Calico replaces the default Flannel CNI, so the tenant cluster must be created
-# with Flannel disabled and a pod CIDR that matches the podCIDR parameter below:
+# Runs on any tenant cluster whose nodes meet vNode's requirements (below). Sandbox
+# isolation needs NetworkPolicy to be enforced, and the clustercheck task picks how
+# (networkPolicyMode, auto by default) before anything is installed:
+#
+#   no CNI yet                     installs Calico (calico), with an IP pool from the
+#                                  podCIDR parameter or, if it is empty, the cluster's
+#                                  networking.podSubnet (kube-system/kubeadm-config).
+#   Calico, Cilium, Canal, Antrea, uses it as it is (existing).
+#   kube-router or Weave Net
+#   Flannel (the vCluster default) adds kube-network-policies next to it
+#                                  (kube-network-policies): Flannel itself does not
+#                                  enforce NetworkPolicy.
+#   anything else                  stops; set networkPolicyMode explicitly.
+#
+# The agent-sandbox-aws template creates its clusters without Flannel, so they get
+# Calico:
 #
 #   privateNodes:
 #     enabled: true
@@ -20,39 +33,52 @@
 #
 # Task graph:
 #
-#   hostnetpolicy ─► calico ─► calicocrds ─► calicoconfig ─► calicoready ─┬─► preflight ─► vnode ─► vnodeready ──────┐
-#                                                                         └─► controller ─┬─► router ─┬───┐          │
-#                                                                                         │           └─► teardown ◄─┤
-#                                                                                         └─► guardrails ─┴─► pool ◄─┘
-#                                                                                                              │
-#                                                                                                              └─► verify
+#   clustercheck ─► hostnetpolicy ─┬─► calico ─► calicocrds ─► calicoconfig ─┬─► calicoready ─► preflight ─► vnode ─► vnodeready ─┐
+#                                  └─► netpolicy ─────────────────────────────┘                                                    │
+#   ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+#   └─► controller ─┬─► router ─────┬─► teardown (also after vnodeready)
+#                   │               └─► pool ─► verify
+#                   └─► guardrails ────┘
 #
+#   clustercheck Runs first and installs nothing: picks the network policy mode from
+#                networkPolicyMode and the CNI it finds, checks systemNodeRole and (Calico
+#                mode) the pod CIDR against the nodes, and reports every problem at once.
+#                Records the mode in ConfigMap kube-system/agent-sandbox-network.
 #   hostnetpolicy Lets tigera-operator, calico-system and vnode-runtime use host networking
 #                under the Auto Nodes AWS provider's admission policy (one-shot Job).
-#   calico       Tigera operator Helm chart, installed by a host-network Job so it outlives
-#                the Stack. The operator installs and upgrades the Calico CRDs itself
-#                (they are too large to be stored in a Helm release).
-#   calicocrds   Waits for the operator to create its CRDs (host-network Job: no CNI yet).
-#   calicoconfig Installation (CNI, VXLAN IP pool), APIServer, and optionally Goldmane and
-#               Whisker (calicoObservability, off by default).
-#   calicoready Waits for Calico to report Available and every node to be Ready
-#               (host-network Job, so it never waits Pending for a node).
+#   calico       Calico mode only. Tigera operator Helm chart, installed by a host-network
+#                Job so it outlives the Stack. The operator installs and upgrades the
+#                Calico CRDs itself (they are too large to be stored in a Helm release).
+#   calicocrds   Calico mode only. Waits for the operator to create its CRDs.
+#   calicoconfig Calico mode only. Installation (CNI, VXLAN IP pool), APIServer, and
+#               optionally Goldmane and Whisker (calicoObservability, off by default).
+#   netpolicy   kube-network-policies mode only. The kube-network-policies DaemonSet,
+#               fail-closed, applied by a host-network Job so it outlives the Stack.
+#   calicoready Waits for the chosen mode's network policy enforcement and every node
+#               to be Ready (host-network Job, so it never waits Pending for a node).
 #   preflight   Checks every node's kernel and container runtime against vNode's requirements.
 #   vnode       vnode-runtime Helm chart (Helm job, so it outlives the Stack): DaemonSet on
 #               every node tolerating all taints, creates RuntimeClass "vnode".
 #   vnodeready  Waits for the DaemonSet and nodes, then proves UID remapping in a test pod.
-#   controller  Namespaces with Pod Security "restricted", CRDs, and the Agent Sandbox
-#               Helm chart from the pinned release (HA, hardened, extensions on).
+#   controller  Namespaces with Pod Security "restricted", the agent namespace and
+#               service account, CRDs, and the Agent Sandbox Helm chart from the pinned
+#               release (HA, hardened, extensions on). Runs after vnodeready, so the
+#               containerd restart vNode triggers is over before it installs.
 #   router      Go Sandbox Router, ClusterIP only, ingress limited by NetworkPolicy.
 #   guardrails  ValidatingAdmissionPolicy (incl. runtimeClassName: vnode), ResourceQuota,
-#               LimitRange, and claim-only RBAC.
-#   pool        Two hardened SandboxTemplates on vNode (managed NetworkPolicy), the official
-#               Python runtime and Chrome sandboxes, plus a SandboxWarmPool of one of them
-#               (warmPoolType). The other type is claimed cold.
-#   verify      Proves the pool is warm on vNode with remapped UIDs, the NetworkPolicy
-#               exists, and the VAP rejects a non-compliant Sandbox.
+#               LimitRange, and least-privilege RBAC for the agent service account:
+#               claim sandboxes, port-forward to Chrome sandboxes and to the router.
+#   pool        One hardened SandboxTemplate on vNode (managed NetworkPolicy), the official
+#               Python runtime or Chrome sandbox (warmPoolType), and its SandboxWarmPool.
+#               One sandbox type per Stack: a claim must name a warm pool, so a type
+#               without one could not be claimed at all.
+#   verify      Proves the pool is warm on vNode with remapped UIDs, NetworkPolicy is
+#               enforced (the router answers the agent namespace and not kube-system),
+#               and the VAP rejects a non-compliant Sandbox.
 #   teardown    Pre-delete hook: on Stack deletion removes the sandbox objects, then
-#               the controller and vNode in a safe order. Calico and the CRDs stay.
+#               the controller and vNode in a safe order. Calico or kube-network-policies
+#               and the CRDs stay. Never fails the deletion; records any failed step in the ConfigMap
+#               kube-system/agent-sandbox-teardown-result.
 #
 # Apply against the vCluster Platform management API:
 #   vcluster platform connect management
@@ -127,13 +153,18 @@ spec:
     # Networking
     - variable: podCIDR
       label: Pod CIDR
-      description: Must equal networking.podCIDR of the tenant cluster.
+      description: >-
+        Calico mode only: the Calico IP pool, which must equal networking.podCIDR of the
+        tenant cluster. Empty (the default) reads it from the cluster: networking.podSubnet
+        in the kube-system/kubeadm-config ConfigMap, which vCluster writes from
+        networking.podCIDR. clustercheck stops the install if a node's pod CIDR is
+        outside it.
       type: string
-      defaultValue: 10.244.0.0/16
+      defaultValue: ""
       section: Networking
     - variable: calicoEncapsulation
       label: Calico encapsulation
-      description: VXLAN works across any L3 network; VXLANCrossSubnet skips encapsulation within a subnet.
+      description: Calico mode only. VXLAN works across any L3 network; VXLANCrossSubnet skips encapsulation within a subnet.
       type: string
       options:
         - VXLAN
@@ -143,7 +174,7 @@ spec:
     - variable: calicoObservability
       label: Calico flow observability
       description: >-
-        Deploy Goldmane (flow aggregation) and Whisker (flow UI). Off by default: two
+        Calico mode only. Deploy Goldmane (flow aggregation) and Whisker (flow UI). Off by default: two
         more Deployments that nothing in the Stack uses, and that can land on, and hold,
         an autoscaled sandbox node.
       type: boolean
@@ -190,11 +221,12 @@ spec:
       label: System node role
       description: >-
         Runs the Sandbox Router, the Agent Sandbox controller and the Tigera operator
-        only on nodes labelled pool.agent-sandbox.io/role=<this>, the always-on
-        base node of the agent-sandbox-aws template. Autoscaled sandbox nodes then hold
-        nothing but sandboxes, so they empty out and are removed. Empty: no restriction.
+        only on nodes labelled pool.agent-sandbox.io/role=<this>, so autoscaled sandbox
+        nodes hold nothing but sandboxes and empty out. The agent-sandbox-aws template
+        sets base, its always-on node. Empty (the default): no restriction. If set,
+        clustercheck stops the install when no node carries the label.
       type: string
-      defaultValue: base
+      defaultValue: ""
       section: Control plane
     - variable: apiServerCIDR
       label: API server CIDR
@@ -208,14 +240,18 @@ spec:
     # Agents and sandboxes
     - variable: agentNamespace
       label: Agent namespace
-      description: Namespace where in-cluster agents run. Only it may reach the router.
+      description: >-
+        Namespace where in-cluster agents run, created by the Stack. Only it may reach
+        the router over the pod network.
       type: string
       defaultValue: agents
       validation: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
       section: Sandboxes
     - variable: agentServiceAccount
       label: Agent service account
-      description: ServiceAccount in the agent namespace granted claim-only access.
+      description: >-
+        ServiceAccount the Stack creates in the agent namespace. It may claim sandboxes
+        and port-forward to the Sandbox Router and to Chrome sandboxes, nothing else.
       type: string
       defaultValue: agent
       section: Sandboxes
@@ -227,13 +263,14 @@ spec:
       validation: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
       section: Sandboxes
     - variable: warmPoolType
-      label: Warm sandbox type
+      label: Sandbox type
       description: >-
-        Both SandboxTemplates are always installed: python-template (the Python runtime
-        API on port 8888, reached through the Sandbox Router) and chrome-template
-        (Chromium with the DevTools Protocol on port 9222, which Chromium binds to
-        localhost only, so agents reach it with kubectl port-forward). This picks which
-        one the warm pool keeps ready; claims of the other start cold.
+        The one sandbox type this cluster offers. python installs python-template (the
+        Python runtime API on port 8888, reached through the Sandbox Router); chrome
+        installs chrome-template (Chromium with the DevTools Protocol on port 9222, which
+        Chromium binds to localhost only, so agents reach it with kubectl port-forward).
+        The warm pool, python-pool or chrome-pool, serves every claim; when it is empty
+        a claim starts a sandbox cold. Changing it replaces the template and pool.
       type: string
       options:
         - python
@@ -243,16 +280,18 @@ spec:
     - variable: pythonSandboxImage
       label: Python sandbox image override
       description: >-
-        Empty runs the official registry.k8s.io/agent-sandbox/python-runtime-sandbox at
-        agentSandboxVersion. Set it only for a mirror or rebuild of that same image.
+        Used when the sandbox type is python. Empty runs the official
+        registry.k8s.io/agent-sandbox/python-runtime-sandbox at agentSandboxVersion. Set
+        it only for a mirror or rebuild of that same image.
       type: string
       defaultValue: ""
       section: Sandboxes
     - variable: chromeSandboxImage
       label: Chrome sandbox image override
       description: >-
-        Empty runs the official registry.k8s.io/agent-sandbox/chrome-sandbox at
-        agentSandboxVersion. Set it only for a mirror or rebuild of that same image: the
+        Used when the sandbox type is chrome. Empty runs the official
+        registry.k8s.io/agent-sandbox/chrome-sandbox at agentSandboxVersion. Set it only
+        for a mirror or rebuild of that same image: the
         template relies on its user (UID 996) and its probe command.
       type: string
       defaultValue: ""
@@ -294,6 +333,35 @@ spec:
       defaultValue: 64Gi
       section: Sandboxes
 
+    # Network policy enforcement. Listed last on purpose: the platform merges this
+    # list by position, so new parameters go at the end.
+    - variable: networkPolicyMode
+      label: Network policy enforcement
+      description: >-
+        How sandbox NetworkPolicies are enforced. auto picks from the cluster's CNI: none
+        installs Calico; Calico, Cilium, Canal, Antrea, kube-router or Weave Net are used
+        as they are; Flannel, which does not enforce NetworkPolicy, gets
+        kube-network-policies next to it; anything else stops the install. calico needs
+        a cluster without a CNI. existing trusts the cluster's CNI to enforce
+        NetworkPolicy. kube-network-policies adds the standalone enforcer next to any CNI.
+      type: string
+      options:
+        - auto
+        - calico
+        - existing
+        - kube-network-policies
+      defaultValue: auto
+      section: Networking
+    - variable: kubeNetworkPoliciesVersion
+      label: kube-network-policies version
+      description: >-
+        Image tag of registry.k8s.io/networking/kube-network-policies, used in
+        kube-network-policies mode.
+      type: string
+      defaultValue: v1.1.3
+      validation: '^v[0-9]+\.[0-9]+\.[0-9]+$'
+      section: Versions
+
   tasks:
     # 1. Calico operator. Installed by a host-network Helm-hook Job running helm, not
     #    as a chart App, on purpose. Deleting a tenant cluster deletes its Stack first,
@@ -319,7 +387,7 @@ spec:
         template:
           spec:
             displayName: Calico (tigera-operator)
-            description: Tigera operator, installed by a host-network helm Job; creates and manages the Calico CRDs.
+            description: Calico mode only. Tigera operator, installed by a host-network helm Job; creates and manages the Calico CRDs.
             defaultNamespace: kube-system
             wait: true
             config:
@@ -406,9 +474,32 @@ spec:
                             - name: HELM_DATA_HOME
                               value: /tmp/helm/data
                           command: ["/bin/bash", "-c"]
+                          # The end of the log goes into the pod status on failure, readable through
+                          # the API even before a CNI exists, when kubectl logs cannot reach the kubelet.
+                          terminationMessagePolicy: FallbackToLogsOnError
                           args:
                             - |
                               set -euo pipefail
+                              MODE=$(kubectl -n kube-system get configmap agent-sandbox-network -o jsonpath='{.data.mode}')
+                              if [ "$MODE" != calico ]; then
+                                echo "Network policy mode is ${MODE}: Calico is not installed."
+                                exit 0
+                              fi
+                              # A Job killed during helm --wait leaves the release pending, and every
+                              # retry then fails with "another operation (install/upgrade/rollback)
+                              # is in progress". A pending install never brought Calico up (calicoconfig
+                              # runs only after this task), so remove it without hooks; roll a
+                              # pending upgrade back to the last deployed revision.
+                              # --pending, not -a: Helm 4 removed -a/--all from helm list.
+                              STATUS=$(helm list -n tigera-operator --pending -f '^calico$' -o yaml | awk '$1 == "status:" {print $2}')
+                              case "$STATUS" in
+                                pending-install)
+                                  echo "Removing the calico release left pending-install by an earlier attempt"
+                                  helm uninstall calico -n tigera-operator --no-hooks ;;
+                                pending-upgrade|pending-rollback)
+                                  echo "Rolling back the calico release left ${STATUS} by an earlier attempt"
+                                  helm rollback calico -n tigera-operator --wait=legacy --timeout 5m ;;
+                              esac
                               cat > /tmp/values.yaml <<'EOF'
                               manageCRDs: true
                               # On the system node, so it never holds an autoscaled sandbox node.
@@ -462,12 +553,13 @@ spec:
     - name: calicoready
       dependsOn:
         - calicoconfig
+        - netpolicy
       timeout: 25m
       app:
         template:
           spec:
-            displayName: Wait for Calico
-            description: Fails fast if Flannel is still running next to Calico.
+            displayName: Wait for the network
+            description: Waits for the chosen network policy enforcement (Calico or kube-network-policies) and for every node to be Ready.
             defaultNamespace: kube-system
             wait: true
             config:
@@ -479,7 +571,7 @@ spec:
                   name: agent-sandbox-calico-ready
                   namespace: kube-system
                 data:
-                  checks: no Flannel, tigerastatus calico and apiserver Available, all nodes Ready
+                  checks: "calico: tigerastatus calico and apiserver Available; kube-network-policies: DaemonSet rolled out; always: all nodes Ready"
                 ---
                 apiVersion: v1
                 kind: ServiceAccount
@@ -502,10 +594,15 @@ spec:
                 rules:
                   - apiGroups: ["apps"]
                     resources: ["daemonsets"]
-                    verbs: ["list"]
+                    verbs: ["get", "list", "watch"]
                   - apiGroups: ["operator.tigera.io"]
                     resources: ["tigerastatuses"]
                     verbs: ["get", "list", "watch"]
+                  # The network policy mode clustercheck recorded.
+                  - apiGroups: [""]
+                    resources: ["configmaps"]
+                    resourceNames: ["agent-sandbox-network"]
+                    verbs: ["get"]
                   - apiGroups: [""]
                     resources: ["nodes"]
                     verbs: ["get", "list", "watch"]
@@ -566,22 +663,30 @@ spec:
                             - name: HOME
                               value: /tmp
                           command: ["/bin/bash", "-c"]
+                          # The end of the log goes into the pod status on failure, readable through
+                          # the API even before a CNI exists, when kubectl logs cannot reach the kubelet.
+                          terminationMessagePolicy: FallbackToLogsOnError
                           args:
                             - |
                               set -euo pipefail
-                              if kubectl get daemonsets -A -o name | grep -qi flannel; then
-                                echo "ERROR: Flannel is still deployed. Recreate the tenant cluster with deploy.cni.flannel.enabled=false."
-                                exit 1
-                              fi
-                              for i in $(seq 1 90); do
-                                if kubectl get tigerastatus calico >/dev/null 2>&1; then break; fi
-                                sleep 10
-                              done
-                              kubectl wait --for=condition=Available tigerastatus/calico --timeout=15m
-                              kubectl wait --for=condition=Available tigerastatus/apiserver --timeout=10m
+                              MODE=$(kubectl -n kube-system get configmap agent-sandbox-network -o jsonpath='{.data.mode}')
+                              echo "Network policy mode: ${MODE}"
+                              case "$MODE" in
+                                calico)
+                                  for i in $(seq 1 90); do
+                                    if kubectl get tigerastatus calico >/dev/null 2>&1; then break; fi
+                                    sleep 10
+                                  done
+                                  kubectl wait --for=condition=Available tigerastatus/calico --timeout=15m
+                                  kubectl wait --for=condition=Available tigerastatus/apiserver --timeout=10m ;;
+                                kube-network-policies)
+                                  kubectl -n kube-system rollout status daemonset/kube-network-policies --timeout=10m ;;
+                              esac
                               kubectl wait --for=condition=Ready nodes --all --timeout=10m
-                              kubectl get tigerastatus
-                              kubectl get ippools.projectcalico.org -o wide || true
+                              if [ "$MODE" = calico ]; then
+                                kubectl get tigerastatus
+                                kubectl get ippools.projectcalico.org -o wide || true
+                              fi
                           resources:
                             requests:
                               cpu: 50m
@@ -743,9 +848,13 @@ spec:
                   echo "OK: container root maps to host UID ${HOSTUID}"
 
     # 6. Agent Sandbox controller via its Helm chart at the pinned release tag.
+    #    After vnodeready, not just calicoready: vNode restarts containerd on every
+    #    node, including the system node this controller is pinned to, and a Helm
+    #    install racing that restart could leave the controller half-deployed.
     - name: controller
       dependsOn:
         - calicoready
+        - vnodeready
       timeout: 15m
       app:
         template:
@@ -770,6 +879,15 @@ spec:
                       pod-security.kubernetes.io/audit=restricted \
                       pod-security.kubernetes.io/warn=restricted
                   done
+
+                  # The agent namespace and service account that the guardrails RBAC and
+                  # the router NetworkPolicy refer to. Created with kubectl, like the
+                  # namespaces above, so they outlive the Stack and running agents keep
+                  # their identity. No Pod Security label: it is the user's namespace.
+                  AGENT_NS="{{ .Values.agentNamespace }}"
+                  kubectl create namespace "$AGENT_NS" --dry-run=client -o yaml | kubectl apply -f -
+                  kubectl -n "$AGENT_NS" create serviceaccount "{{ .Values.agentServiceAccount }}" \
+                    --dry-run=client -o yaml | kubectl apply -f -
 
                   # The chart is not published to a Helm repo; use the release source tarball.
                   WORK=$(mktemp -d)
@@ -1245,10 +1363,46 @@ spec:
                   - kind: ServiceAccount
                     name: {{ .Values.agentServiceAccount }}
                     namespace: {{ .Values.agentNamespace }}
+                ---
+                # The SDK's tunnel mode runs `kubectl port-forward svc/sandbox-router-svc`
+                # in agent-sandbox-system: it reads the Service, lists the router pods
+                # behind it and port-forwards to one. Nothing else in that namespace.
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: Role
+                metadata:
+                  name: agent-sandbox-router-tunnel
+                  namespace: agent-sandbox-system
+                rules:
+                  - apiGroups: [""]
+                    resources: ["services"]
+                    resourceNames: ["sandbox-router-svc"]
+                    verbs: ["get"]
+                  - apiGroups: [""]
+                    resources: ["pods"]
+                    verbs: ["get", "list"]
+                  - apiGroups: [""]
+                    resources: ["pods/portforward"]
+                    verbs: ["create"]
+                ---
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: RoleBinding
+                metadata:
+                  name: agent-sandbox-router-tunnel
+                  namespace: agent-sandbox-system
+                roleRef:
+                  apiGroup: rbac.authorization.k8s.io
+                  kind: Role
+                  name: agent-sandbox-router-tunnel
+                subjects:
+                  - kind: ServiceAccount
+                    name: {{ .Values.agentServiceAccount }}
+                    namespace: {{ .Values.agentNamespace }}
 
-    # 9. Two hardened SandboxTemplates on vNode, the official Python runtime and Chrome
-    #    sandboxes, always both: agents claim whichever they need. The warm pool keeps
-    #    one of them ready (warmPoolType); claims of the other start cold.
+    # 9. One hardened SandboxTemplate on vNode, the official Python runtime or Chrome
+    #    sandbox (warmPoolType), and its warm pool. Only the chosen type is installed:
+    #    in agent-sandbox a SandboxClaim must reference a SandboxWarmPool (warmPoolRef
+    #    is required, and the controller finds the template through the pool), so a
+    #    template without a pool could never be claimed.
     - name: pool
       dependsOn:
         - router
@@ -1258,11 +1412,12 @@ spec:
         template:
           spec:
             displayName: Sandbox templates and warm pool
-            description: vNode-isolated, restricted-PSA-compliant Python and Chrome SandboxTemplates plus a SandboxWarmPool.
+            description: vNode-isolated, restricted-PSA-compliant Python or Chrome SandboxTemplate plus its SandboxWarmPool.
             defaultNamespace: "{{ .Values.sandboxNamespace }}"
             wait: true
             config:
               manifests: |-
+                {{- if ne (print .Values.warmPoolType) "chrome" }}
                 # Python runtime API on port 8888, reached through the Sandbox Router.
                 apiVersion: extensions.agents.x-k8s.io/v1beta1
                 kind: SandboxTemplate
@@ -1374,7 +1529,7 @@ spec:
                         resources:
                           requests:
                             storage: 1Gi
-                ---
+                {{- else }}
                 # Xvnc on display :1 and Chromium with the DevTools Protocol on
                 # localhost:9222, reached with kubectl port-forward. No workspace volume:
                 # its state is a browser profile, kept on the pod's emptyDirs.
@@ -1480,6 +1635,7 @@ spec:
                             port: 9222
                 {{- end }}
                   networkPolicyManagement: Managed
+                {{- end }}
                 ---
                 apiVersion: extensions.agents.x-k8s.io/v1beta1
                 kind: SandboxWarmPool
@@ -1515,7 +1671,7 @@ spec:
         template:
           spec:
             displayName: Verify install
-            description: Both templates present, warm pool ready on vNode, NetworkPolicy present, VAP enforcing.
+            description: Template present, warm pool ready on vNode, NetworkPolicy enforced, VAP enforcing.
             defaultNamespace: kube-system
             wait: true
             config:
@@ -1529,8 +1685,8 @@ spec:
                   POOL="{{ .Values.warmPoolType }}-pool"
                   CONTAINER="{{ if eq (print .Values.warmPoolType) "chrome" }}chrome-sandbox{{ else }}python-runtime{{ end }}"
 
-                  echo "Checking that both sandbox templates are installed..."
-                  kubectl -n "$NS" get sandboxtemplate python-template chrome-template
+                  echo "Checking that the sandbox template is installed..."
+                  kubectl -n "$NS" get sandboxtemplate "{{ .Values.warmPoolType }}-template"
 
                   READY=0
                   for i in $(seq 1 100); do
@@ -1551,9 +1707,8 @@ spec:
                     if awk '$2 != "vnode" {bad=1} END {exit !bad}' /tmp/pods.txt; then
                       echo "ERROR: a sandbox pod is not using runtimeClassName vnode"; exit 1
                     fi
-                    # A pod running the warm type's container, not just the first pod in
-                    # the namespace: a cold-started sandbox of the other type would not
-                    # have that container.
+                    # A running pod with the sandbox container, not just the first pod
+                    # in the namespace, which could still be starting or terminating.
                     kubectl -n "$NS" get pods --field-selector=status.phase=Running \
                       -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.containers[0].name}{"\n"}{end}' > /tmp/running.txt
                     POD=$(awk -v c="$CONTAINER" '$2 == c {print $1; exit}' /tmp/running.txt)
@@ -1590,6 +1745,28 @@ spec:
                     echo "ERROR: a privileged Sandbox was admitted"; exit 1
                   fi
                   grep -q "secure-sandbox-policy" /tmp/vap.err && echo "OK: rejected by secure-sandbox-policy"
+
+                  # NetworkPolicy must be enforced, not just present: the router's policy
+                  # admits only the agent namespace on port 8080. A probe from there must
+                  # get an HTTP answer (any status) and one from kube-system must not
+                  # connect at all (curl prints 000). The first probe also rules out DNS
+                  # or the router being down as the reason the second one fails.
+                  echo "Checking that NetworkPolicy is enforced (mode: $(kubectl -n kube-system get configmap agent-sandbox-network -o jsonpath='{.data.mode}'))..."
+                  probe() {
+                    local NSP="$1" POD=netpol-probe
+                    kubectl -n "$NSP" delete pod "$POD" --ignore-not-found --wait=true >/dev/null
+                    kubectl -n "$NSP" run "$POD" --image="{{ .Values.toolsImage }}" --restart=Never --command -- \
+                      sh -c 'curl -s -o /dev/null -m 5 -w "%{http_code}" http://sandbox-router-svc.agent-sandbox-system:8080/ || true' >/dev/null
+                    kubectl -n "$NSP" wait pod/"$POD" --for=jsonpath='{.status.phase}'=Succeeded --timeout=5m >/dev/null
+                    kubectl -n "$NSP" logs "$POD"
+                    kubectl -n "$NSP" delete pod "$POD" --wait=false >/dev/null
+                  }
+                  ALLOWED=$(probe "{{ .Values.agentNamespace }}")
+                  DENIED=$(probe kube-system)
+                  echo "router from {{ .Values.agentNamespace }}: HTTP ${ALLOWED}; from kube-system: HTTP ${DENIED} (000: no connection)"
+                  [ "$ALLOWED" != "000" ] || { echo "ERROR: the agent namespace cannot reach the router, so enforcement cannot be checked"; exit 1; }
+                  [ "$DENIED" = "000" ] || { echo "ERROR: kube-system reached the router: NetworkPolicy is not enforced"; exit 1; }
+                  echo "OK: NetworkPolicy is enforced"
       outputs:
         - name: readyreplicas
           fromResource:
@@ -1659,6 +1836,11 @@ spec:
                   - apiGroups: ["operator.tigera.io"]
                     resources: ["installations", "apiservers", "goldmanes", "whiskers"]
                     verbs: ["get", "list", "create", "patch", "update", "delete"]
+                  # The network policy mode clustercheck recorded.
+                  - apiGroups: [""]
+                    resources: ["configmaps"]
+                    resourceNames: ["agent-sandbox-network"]
+                    verbs: ["get"]
                 ---
                 apiVersion: rbac.authorization.k8s.io/v1
                 kind: ClusterRoleBinding
@@ -1712,10 +1894,22 @@ spec:
                             - name: HOME
                               value: /tmp
                           command: ["/bin/bash", "-c"]
+                          # The end of the log goes into the pod status on failure, readable through
+                          # the API even before a CNI exists, when kubectl logs cannot reach the kubelet.
+                          terminationMessagePolicy: FallbackToLogsOnError
                           args:
                             - |
                               set -euo pipefail
-                              kubectl apply --server-side --force-conflicts --field-manager=agent-sandbox -f - <<'EOF'
+                              MODE=$(kubectl -n kube-system get configmap agent-sandbox-network -o jsonpath='{.data.mode}')
+                              if [ "$MODE" != calico ]; then
+                                echo "Network policy mode is ${MODE}: Calico is not configured."
+                                exit 0
+                              fi
+                              # The IP pool CIDR clustercheck settled on (podCIDR, or the cluster's own).
+                              POD_CIDR=$(kubectl -n kube-system get configmap agent-sandbox-network -o jsonpath='{.data.podCIDR}')
+                              [ -n "$POD_CIDR" ] || { echo "ERROR: kube-system/agent-sandbox-network has no podCIDR; re-run the cluster check"; exit 1; }
+                              echo "Calico IP pool: ${POD_CIDR}"
+                              sed "s|__POD_CIDR__|${POD_CIDR}|" <<'EOF' | kubectl apply --server-side --force-conflicts --field-manager=agent-sandbox -f -
                               apiVersion: operator.tigera.io/v1
                               kind: Installation
                               metadata:
@@ -1742,7 +1936,7 @@ spec:
                                   bgp: Disabled
                                   ipPools:
                                     - name: default-ipv4-ippool
-                                      cidr: {{ .Values.podCIDR }}
+                                      cidr: __POD_CIDR__
                                       encapsulation: {{ .Values.calicoEncapsulation }}
                                       natOutgoing: Enabled
                                       nodeSelector: all()
@@ -1813,6 +2007,8 @@ spec:
     #    RBAC is deleted once it succeeds.
     #    Listed last on purpose: keep tasks at stable positions in this list.
     - name: hostnetpolicy
+      dependsOn:
+        - clustercheck
       timeout: 15m
       app:
         template:
@@ -1908,6 +2104,9 @@ spec:
                             - name: HOME
                               value: /tmp
                           command: ["/bin/sh", "-c"]
+                          # The end of the log goes into the pod status on failure, readable through
+                          # the API even before a CNI exists, when kubectl logs cannot reach the kubelet.
+                          terminationMessagePolicy: FallbackToLogsOnError
                           args:
                             - |
                               set -eu
@@ -1996,6 +2195,11 @@ spec:
                   - apiGroups: ["apiextensions.k8s.io"]
                     resources: ["customresourcedefinitions"]
                     verbs: ["get", "list", "watch"]
+                  # The network policy mode clustercheck recorded.
+                  - apiGroups: [""]
+                    resources: ["configmaps"]
+                    resourceNames: ["agent-sandbox-network"]
+                    verbs: ["get"]
                 ---
                 apiVersion: rbac.authorization.k8s.io/v1
                 kind: ClusterRoleBinding
@@ -2050,9 +2254,17 @@ spec:
                             - name: HOME
                               value: /tmp
                           command: ["/bin/sh", "-c"]
+                          # The end of the log goes into the pod status on failure, readable through
+                          # the API even before a CNI exists, when kubectl logs cannot reach the kubelet.
+                          terminationMessagePolicy: FallbackToLogsOnError
                           args:
                             - |
                               set -eu
+                              MODE=$(kubectl -n kube-system get configmap agent-sandbox-network -o jsonpath='{.data.mode}')
+                              if [ "$MODE" != calico ]; then
+                                echo "Network policy mode is ${MODE}: no Calico CRDs to wait for."
+                                exit 0
+                              fi
                               CRDS="installations apiservers goldmanes whiskers"
                               # kubectl wait fails at once on a CRD that does not exist yet,
                               # so first wait for all of them to appear.
@@ -2126,7 +2338,8 @@ spec:
                   namespace: kube-system
                 data:
                   removes: sandbox objects, then the Agent Sandbox controller and vNode
-                  keeps: Calico and the Agent Sandbox CRDs
+                  keeps: Calico or kube-network-policies, and the Agent Sandbox CRDs
+                  result: ConfigMap kube-system/agent-sandbox-teardown-result (status, failed steps)
                 ---
                 apiVersion: v1
                 kind: ServiceAccount
@@ -2199,43 +2412,94 @@ spec:
                             - name: HELM_DATA_HOME
                               value: /tmp/helm/data
                           command: ["/bin/bash", "-c"]
+                          # The end of the log goes into the pod status on failure, readable through
+                          # the API even before a CNI exists, when kubectl logs cannot reach the kubelet.
+                          terminationMessagePolicy: FallbackToLogsOnError
                           args:
                             - |
-                              # No set -e: every step runs, and the Job always succeeds.
+                              # No set -e: every step runs even if an earlier one failed. The Job
+                              # still always exits 0, on purpose: a failed pre-delete hook blocks
+                              # deleting the Stack, and with it the tenant cluster. Failures are not
+                              # hidden, though: each failed or skipped step is logged and recorded in
+                              # the ConfigMap kube-system/agent-sandbox-teardown-result. It belongs to
+                              # no release, so it stays after this hook's Job (and its logs) are gone.
                               set -uo pipefail
                               NS="{{ .Values.sandboxNamespace }}"
+                              FAILED=()
+                              fail() { echo "   FAILED: $1"; FAILED+=("$1"); }
+                              # run <step> <command...>: runs the command and records the step if it fails.
+                              run() {
+                                local step="$1"; shift
+                                "$@" 2>&1 || fail "$step"
+                              }
+                              # Prints the number of vNode pods; fails if the pods cannot be listed, so
+                              # an unreachable API is never mistaken for "no vNode pods left".
                               vnode_pods() {
-                                kubectl get pods -A -o jsonpath='{range .items[*]}{.spec.runtimeClassName}{"\n"}{end}' 2>/dev/null | grep -c '^vnode$'
+                                local out
+                                out=$(kubectl get pods -A -o jsonpath='{range .items[*]}{.spec.runtimeClassName}{"\n"}{end}') || return 1
+                                printf '%s\n' "$out" | grep -c '^vnode$' || true
                               }
 
                               echo "1. Deleting sandbox claims, warm pools and sandboxes in ${NS}"
                               for R in sandboxclaims.extensions.agents.x-k8s.io sandboxwarmpools.extensions.agents.x-k8s.io sandboxes.agents.x-k8s.io; do
-                                kubectl -n "$NS" delete "$R" --all --wait=false --ignore-not-found 2>&1 || true
+                                # No CRD means the controller never got installed: nothing to delete.
+                                if ! kubectl get crd "$R" >/dev/null 2>&1; then
+                                  echo "   ${R}: CRD not installed, skipping"; continue
+                                fi
+                                run "delete ${R} in ${NS}" kubectl -n "$NS" delete "$R" --all --wait=false --ignore-not-found
                               done
 
                               echo "2. Waiting for vNode pods to stop (vNode stays installed until they have)"
-                              LEFT=$(vnode_pods)
+                              LEFT=$(vnode_pods) || LEFT=unknown
                               # Worst case adds up to 120s here plus 75s of helm timeouts
                               # below: inside the Job's 270s deadline, so the hook itself
                               # can never fail and block the Stack's deletion.
                               for i in $(seq 1 24); do
-                                [ "$LEFT" -eq 0 ] && break
-                                echo "   ${LEFT} vNode pod(s) still running"
+                                [ "$LEFT" = 0 ] && break
+                                if [ "$LEFT" = unknown ]; then
+                                  echo "   cannot list pods, retrying"
+                                else
+                                  echo "   ${LEFT} vNode pod(s) still running"
+                                fi
                                 sleep 5
-                                LEFT=$(vnode_pods)
+                                LEFT=$(vnode_pods) || LEFT=unknown
                               done
 
                               echo "3. Removing the Agent Sandbox controller (its CRDs are kept)"
-                              helm uninstall agent-sandbox --namespace agent-sandbox-system --ignore-not-found --wait=legacy --timeout 45s 2>&1 || true
+                              run "helm uninstall agent-sandbox -n agent-sandbox-system" \
+                                helm uninstall agent-sandbox --namespace agent-sandbox-system --ignore-not-found --wait=legacy --timeout 45s
 
-                              if [ "$LEFT" -eq 0 ]; then
+                              if [ "$LEFT" = 0 ]; then
                                 echo "4. Removing vNode"
-                                helm uninstall vnode-runtime --namespace vnode-runtime --ignore-not-found --wait=legacy --timeout 30s 2>&1 || true
+                                run "helm uninstall vnode-runtime -n vnode-runtime" \
+                                  helm uninstall vnode-runtime --namespace vnode-runtime --ignore-not-found --wait=legacy --timeout 30s
+                              elif [ "$LEFT" = unknown ]; then
+                                echo "4. Keeping vNode: could not list pods, so vNode pods may still need it."
+                                fail "remove vNode (skipped: could not list pods)"
                               else
                                 echo "4. Keeping vNode: ${LEFT} vNode pod(s) still running, and they could not be stopped without it."
-                                echo "   Remove it later with: helm uninstall vnode-runtime -n vnode-runtime"
+                                fail "remove vNode (skipped: ${LEFT} vNode pod(s) still running)"
                               fi
-                              echo "Calico is kept: it is the cluster's network and goes with the cluster."
+                              echo "Calico or kube-network-policies is kept: it is the cluster's network policy enforcement and goes with the cluster."
+
+                              # ${FAILED[@]+...} keeps set -u happy on an empty array in older bash.
+                              if [ "${#FAILED[@]}" -eq 0 ]; then
+                                STATUS=complete
+                                echo "TEARDOWN COMPLETE"
+                              else
+                                STATUS=incomplete
+                                echo "TEARDOWN INCOMPLETE. Failed or skipped steps:"
+                                printf '  - %s\n' ${FAILED[@]+"${FAILED[@]}"}
+                                echo "Finish by hand once no sandbox pods are left:"
+                                echo "  helm uninstall agent-sandbox -n agent-sandbox-system"
+                                echo "  helm uninstall vnode-runtime -n vnode-runtime"
+                              fi
+                              kubectl -n kube-system create configmap agent-sandbox-teardown-result \
+                                --from-literal=status="$STATUS" \
+                                --from-literal=failed="$(printf '%s\n' ${FAILED[@]+"${FAILED[@]}"})" \
+                                --from-literal=finished="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                                --dry-run=client -o yaml | kubectl apply -f - >/dev/null \
+                                || echo "WARN: could not record the result in kube-system/agent-sandbox-teardown-result"
                               exit 0
                           resources:
                             requests:
@@ -2243,6 +2507,509 @@ spec:
                               memory: 128Mi
                             limits:
                               memory: 512Mi
+                          securityContext:
+                            allowPrivilegeEscalation: false
+                            readOnlyRootFilesystem: true
+                            capabilities:
+                              drop: ["ALL"]
+                          volumeMounts:
+                            - name: tmp
+                              mountPath: /tmp
+                      volumes:
+                        - name: tmp
+                          emptyDir: {}
+
+    # 15. Cluster check: runs first and installs nothing. Picks the network policy
+    #    mode (networkPolicyMode, or what auto finds), checks systemNodeRole and, in
+    #    Calico mode, the nodes' pod CIDRs, and reports every problem at once, before
+    #    the Stack touches the cluster. Records the mode in the ConfigMap
+    #    kube-system/agent-sandbox-network, which the network tasks read. That
+    #    ConfigMap is written by the Job, not the release, so it belongs to no release.
+    #    A host-network Helm-hook Job: there may be no CNI yet.
+    #    Listed last on purpose: keep tasks at stable positions in this list.
+    - name: clustercheck
+      timeout: 15m
+      app:
+        template:
+          spec:
+            displayName: Cluster check
+            description: Picks how NetworkPolicy is enforced and checks node labels and pod CIDRs before anything is installed.
+            defaultNamespace: kube-system
+            wait: true
+            config:
+              manifests: |-
+                # Regular resource so the release is never empty; documents what it checks.
+                apiVersion: v1
+                kind: ConfigMap
+                metadata:
+                  name: agent-sandbox-cluster-check
+                  namespace: kube-system
+                data:
+                  checks: CNI and network policy mode, systemNodeRole label, pod CIDR (Calico mode)
+                  result: ConfigMap kube-system/agent-sandbox-network (mode, detected)
+                ---
+                apiVersion: v1
+                kind: ServiceAccount
+                metadata:
+                  name: agent-sandbox-cluster-check
+                  namespace: kube-system
+                  annotations:
+                    helm.sh/hook: post-install,post-upgrade
+                    helm.sh/hook-weight: "-10"
+                    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+                ---
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: ClusterRole
+                metadata:
+                  name: agent-sandbox-cluster-check
+                  annotations:
+                    helm.sh/hook: post-install,post-upgrade
+                    helm.sh/hook-weight: "-10"
+                    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+                rules:
+                  - apiGroups: [""]
+                    resources: ["nodes"]
+                    verbs: ["get", "list"]
+                  - apiGroups: ["apps"]
+                    resources: ["daemonsets"]
+                    verbs: ["list"]
+                  - apiGroups: ["operator.tigera.io"]
+                    resources: ["installations"]
+                    verbs: ["get"]
+                ---
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: ClusterRoleBinding
+                metadata:
+                  name: agent-sandbox-cluster-check
+                  annotations:
+                    helm.sh/hook: post-install,post-upgrade
+                    helm.sh/hook-weight: "-10"
+                    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+                roleRef:
+                  apiGroup: rbac.authorization.k8s.io
+                  kind: ClusterRole
+                  name: agent-sandbox-cluster-check
+                subjects:
+                  - kind: ServiceAccount
+                    name: agent-sandbox-cluster-check
+                    namespace: kube-system
+                ---
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: Role
+                metadata:
+                  name: agent-sandbox-cluster-check
+                  namespace: kube-system
+                  annotations:
+                    helm.sh/hook: post-install,post-upgrade
+                    helm.sh/hook-weight: "-10"
+                    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+                rules:
+                  - apiGroups: [""]
+                    resources: ["configmaps"]
+                    verbs: ["get", "create", "patch"]
+                ---
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: RoleBinding
+                metadata:
+                  name: agent-sandbox-cluster-check
+                  namespace: kube-system
+                  annotations:
+                    helm.sh/hook: post-install,post-upgrade
+                    helm.sh/hook-weight: "-10"
+                    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+                roleRef:
+                  apiGroup: rbac.authorization.k8s.io
+                  kind: Role
+                  name: agent-sandbox-cluster-check
+                subjects:
+                  - kind: ServiceAccount
+                    name: agent-sandbox-cluster-check
+                    namespace: kube-system
+                ---
+                apiVersion: batch/v1
+                kind: Job
+                metadata:
+                  name: agent-sandbox-cluster-check
+                  namespace: kube-system
+                  annotations:
+                    helm.sh/hook: post-install,post-upgrade
+                    helm.sh/hook-weight: "0"
+                    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+                spec:
+                  # The checks are deterministic: one retry for a transient API error.
+                  backoffLimit: 1
+                  activeDeadlineSeconds: 840
+                  template:
+                    spec:
+                      serviceAccountName: agent-sandbox-cluster-check
+                      restartPolicy: Never
+                      # May run before any CNI exists: host networking needs none, and kubectl
+                      # reaches the API server through KUBERNETES_SERVICE_HOST.
+                      hostNetwork: true
+                      dnsPolicy: Default
+                      priorityClassName: system-cluster-critical
+                      tolerations:
+                        - operator: Exists
+                      securityContext:
+                        runAsNonRoot: true
+                        runAsUser: 65534
+                        runAsGroup: 65534
+                        seccompProfile:
+                          type: RuntimeDefault
+                      containers:
+                        - name: check
+                          image: {{ .Values.toolsImage }}
+                          env:
+                            - name: HOME
+                              value: /tmp
+                          command: ["/bin/bash", "-c"]
+                          # The end of the log goes into the pod status on failure, readable through
+                          # the API even before a CNI exists, when kubectl logs cannot reach the kubelet.
+                          terminationMessagePolicy: FallbackToLogsOnError
+                          args:
+                            - |
+                              set -euo pipefail
+                              WANT="{{ .Values.networkPolicyMode }}"
+                              ROLE="{{ .Values.systemNodeRole }}"
+                              POD_CIDR="{{ .Values.podCIDR }}"
+                              ERRORS=()
+                              err() { echo "ERROR: $1"; ERRORS+=("$1"); }
+
+                              # Nodes may still be joining; with systemNodeRole set, wait for a node carrying it.
+                              SELECTOR=""
+                              [ -z "$ROLE" ] || SELECTOR="pool.agent-sandbox.io/role=${ROLE}"
+                              for i in $(seq 1 60); do
+                                [ -n "$(kubectl get nodes ${SELECTOR:+-l "$SELECTOR"} -o name)" ] && break
+                                echo "waiting for ${SELECTOR:-a node} to join"
+                                sleep 10
+                              done
+                              kubectl get nodes -L pool.agent-sandbox.io/role -o wide
+                              if [ -z "$(kubectl get nodes -o name)" ]; then
+                                err "no node joined the cluster within 10 minutes"
+                              elif [ -n "$ROLE" ] && [ -z "$(kubectl get nodes -l "$SELECTOR" -o name)" ]; then
+                                err "systemNodeRole is \"${ROLE}\" but no node is labelled ${SELECTOR}. Label one (kubectl label node <node> ${SELECTOR}) or set systemNodeRole to empty."
+                              fi
+
+                              # Identify the CNI from its DaemonSet.
+                              DS=$(kubectl get daemonsets -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}')
+                              has() { printf '%s\n' "$DS" | grep -Eq "$1"; }
+                              # Calico this Stack installed: the calicoconfig task applies the Installation as agent-sandbox.
+                              OUR_CALICO=false
+                              if kubectl get installations.operator.tigera.io default -o jsonpath='{.metadata.managedFields[*].manager}' 2>/dev/null | grep -qw agent-sandbox; then
+                                OUR_CALICO=true
+                              fi
+                              # A node that is not Ready because no CNI is configured yet.
+                              NO_CNI=false
+                              READY=$(kubectl get nodes -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' | grep -c '^True$' || true)
+                              if [ "$READY" -eq 0 ] && kubectl get nodes -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].message}{"\n"}{end}' | grep -Eqi 'NetworkReady=false|NetworkPluginNotReady|cni plugin not initialized'; then
+                                NO_CNI=true
+                              fi
+                              if $OUR_CALICO; then DETECTED=calico-from-this-stack
+                              elif has '/kube-network-policies$'; then DETECTED=kube-network-policies
+                              elif has '/(calico-node|cilium|canal|antrea-agent|kube-router|weave-net)$'; then DETECTED=policy-enforcing-cni
+                              elif has 'flannel'; then DETECTED=flannel
+                              elif $NO_CNI; then DETECTED=none
+                              else DETECTED=unknown
+                              fi
+                              echo "Detected network: ${DETECTED}; networkPolicyMode: ${WANT}"
+
+                              MODE=""
+                              case "$WANT" in
+                                auto)
+                                  case "$DETECTED" in
+                                    none|calico-from-this-stack) MODE=calico ;;
+                                    policy-enforcing-cni) MODE=existing ;;
+                                    flannel|kube-network-policies) MODE=kube-network-policies ;;
+                                    *) err "could not identify the cluster's CNI. Set networkPolicyMode to existing if it enforces NetworkPolicy, or to kube-network-policies to add an enforcer next to it." ;;
+                                  esac ;;
+                                calico)
+                                  case "$DETECTED" in
+                                    none|calico-from-this-stack) MODE=calico ;;
+                                    *) err "networkPolicyMode calico installs Calico as the CNI and needs a cluster without one, but found ${DETECTED}. Use auto, or create the cluster without a CNI (deploy.cni.flannel.enabled=false)." ;;
+                                  esac ;;
+                                existing)
+                                  case "$DETECTED" in
+                                    flannel) err "networkPolicyMode existing, but the CNI is Flannel, which does not enforce NetworkPolicy. Use auto or kube-network-policies." ;;
+                                    none) err "networkPolicyMode existing, but the cluster has no CNI. Use auto or calico." ;;
+                                    *) MODE=existing ;;
+                                  esac ;;
+                                kube-network-policies)
+                                  case "$DETECTED" in
+                                    none) err "kube-network-policies enforces NetworkPolicy but does not network pods, and the cluster has no CNI. Use auto or calico." ;;
+                                    *) MODE=kube-network-policies ;;
+                                  esac ;;
+                                *) err "unknown networkPolicyMode ${WANT}" ;;
+                              esac
+
+                              # Calico's IP pool must cover the pod CIDRs the nodes were given.
+                              ip2int() { local IFS=.; set -- $1; echo $(( ($1 << 24) + ($2 << 16) + ($3 << 8) + $4 )); }
+                              in_cidr() {
+                                local net=${1%/*} bits=${1#*/} onet=${2%/*} obits=${2#*/} mask
+                                [ "$bits" -ge "$obits" ] || return 1
+                                mask=$(( obits == 0 ? 0 : (0xFFFFFFFF << (32 - obits)) & 0xFFFFFFFF ))
+                                [ $(( $(ip2int "$net") & mask )) -eq $(( $(ip2int "$onet") & mask )) ]
+                              }
+                              if [ "$MODE" = calico ]; then
+                                # Empty podCIDR: the cluster's own podSubnet. vCluster writes it to kubeadm-config
+                                # from networking.podCIDR. Dual-stack lists both families; Calico's pool is IPv4.
+                                if [ -z "$POD_CIDR" ]; then
+                                  POD_CIDR=$(kubectl -n kube-system get configmap kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' 2>/dev/null \
+                                    | awk '$1 == "podSubnet:" {print $2}' | tr ',' '\n' | grep -v ':' | head -1 || true)
+                                  [ -z "$POD_CIDR" ] || echo "podCIDR from kube-system/kubeadm-config: ${POD_CIDR}"
+                                fi
+                                if [ -z "$POD_CIDR" ]; then
+                                  err "podCIDR is empty and kube-system/kubeadm-config has no networking.podSubnet. Set podCIDR to the tenant cluster's networking.podCIDR."
+                                elif ! [[ "$POD_CIDR" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]]; then
+                                  err "podCIDR ${POD_CIDR} is not an IPv4 CIDR."
+                                else
+                                  for C in $(kubectl get nodes -o jsonpath='{.items[*].spec.podCIDRs[*]}'); do
+                                    case "$C" in *:*) continue ;; esac
+                                    in_cidr "$C" "$POD_CIDR" || err "node pod CIDR ${C} is outside podCIDR ${POD_CIDR}. Leave podCIDR empty to use the cluster's own, or set it to the tenant cluster's networking.podCIDR."
+                                  done
+                                fi
+                              fi
+
+                              if [ "${#ERRORS[@]}" -gt 0 ]; then
+                                echo "Cluster check failed; nothing was installed:"
+                                printf '  - %s\n' "${ERRORS[@]}"
+                                exit 1
+                              fi
+                              kubectl -n kube-system create configmap agent-sandbox-network \
+                                --from-literal=mode="$MODE" --from-literal=detected="$DETECTED" \
+                                --from-literal=podCIDR="$( [ "$MODE" = calico ] && echo "$POD_CIDR" )" \
+                                --dry-run=client -o yaml | kubectl apply -f -
+                              echo "OK: network policy mode ${MODE}${POD_CIDR:+, pod CIDR ${POD_CIDR}}"
+                          resources:
+                            requests:
+                              cpu: 50m
+                              memory: 64Mi
+                            limits:
+                              memory: 256Mi
+                          securityContext:
+                            allowPrivilegeEscalation: false
+                            readOnlyRootFilesystem: true
+                            capabilities:
+                              drop: ["ALL"]
+                          volumeMounts:
+                            - name: tmp
+                              mountPath: /tmp
+                      volumes:
+                        - name: tmp
+                          emptyDir: {}
+
+    # 16. kube-network-policies: NetworkPolicy enforcement for clusters whose CNI does
+    #    not enforce it (Flannel, the vCluster default). Does nothing in other modes.
+    #    It filters each new connection in netfilter on the node, next to any CNI.
+    #    Run fail-closed (--fail-open=false): a crashed daemon drops pod traffic rather
+    #    than letting it through unfiltered. A graceful stop (a rollout, a deleted pod)
+    #    removes its rules first, so a restart leaves a few seconds without enforcement.
+    #    Applied by a host-network Helm-hook Job, like calicoconfig, so it belongs to no
+    #    release and outlives the Stack: removing it while sandboxes run would lift
+    #    their policies. Remove it by hand with
+    #    `kubectl -n kube-system delete daemonset kube-network-policies`.
+    #    Listed last on purpose: keep tasks at stable positions in this list.
+    - name: netpolicy
+      dependsOn:
+        - hostnetpolicy
+      timeout: 15m
+      app:
+        template:
+          spec:
+            displayName: kube-network-policies
+            description: kube-network-policies mode only. Fail-closed NetworkPolicy enforcement next to a CNI that does not enforce it, such as Flannel.
+            defaultNamespace: kube-system
+            wait: true
+            config:
+              manifests: |-
+                # Regular resource so the release is never empty; documents what the Job applies.
+                apiVersion: v1
+                kind: ConfigMap
+                metadata:
+                  name: agent-sandbox-netpolicy
+                  namespace: kube-system
+                data:
+                  applies: "kube-network-policies {{ .Values.kubeNetworkPoliciesVersion }} DaemonSet in kube-system, in kube-network-policies mode only"
+                ---
+                apiVersion: v1
+                kind: ServiceAccount
+                metadata:
+                  name: netpolicy-installer
+                  namespace: kube-system
+                  annotations:
+                    helm.sh/hook: post-install,post-upgrade
+                    helm.sh/hook-weight: "-10"
+                    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+                ---
+                # Creates a ClusterRole and a privileged DaemonSet. Deleted again once the
+                # Job has succeeded.
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: ClusterRoleBinding
+                metadata:
+                  name: netpolicy-installer
+                  annotations:
+                    helm.sh/hook: post-install,post-upgrade
+                    helm.sh/hook-weight: "-10"
+                    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+                roleRef:
+                  apiGroup: rbac.authorization.k8s.io
+                  kind: ClusterRole
+                  name: cluster-admin
+                subjects:
+                  - kind: ServiceAccount
+                    name: netpolicy-installer
+                    namespace: kube-system
+                ---
+                apiVersion: batch/v1
+                kind: Job
+                metadata:
+                  name: netpolicy-install
+                  namespace: kube-system
+                  annotations:
+                    helm.sh/hook: post-install,post-upgrade
+                    helm.sh/hook-weight: "0"
+                    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+                spec:
+                  backoffLimit: 2
+                  activeDeadlineSeconds: 840
+                  template:
+                    spec:
+                      serviceAccountName: netpolicy-installer
+                      restartPolicy: Never
+                      # May run before any CNI exists: host networking needs none, and kubectl
+                      # reaches the API server through KUBERNETES_SERVICE_HOST.
+                      hostNetwork: true
+                      dnsPolicy: Default
+                      priorityClassName: system-cluster-critical
+                      tolerations:
+                        - operator: Exists
+                      securityContext:
+                        runAsNonRoot: true
+                        runAsUser: 65534
+                        runAsGroup: 65534
+                        seccompProfile:
+                          type: RuntimeDefault
+                      containers:
+                        - name: install
+                          image: {{ .Values.toolsImage }}
+                          env:
+                            - name: HOME
+                              value: /tmp
+                          command: ["/bin/bash", "-c"]
+                          # The end of the log goes into the pod status on failure, readable through
+                          # the API even before a CNI exists, when kubectl logs cannot reach the kubelet.
+                          terminationMessagePolicy: FallbackToLogsOnError
+                          args:
+                            - |
+                              set -euo pipefail
+                              MODE=$(kubectl -n kube-system get configmap agent-sandbox-network -o jsonpath='{.data.mode}')
+                              if [ "$MODE" != kube-network-policies ]; then
+                                echo "Network policy mode is ${MODE}: kube-network-policies is not needed."
+                                exit 0
+                              fi
+                              # Upstream install.yaml at the same version, with --fail-open=false, every taint
+                              # tolerated (it must keep enforcing while a node drains) and node-critical priority.
+                              kubectl apply --server-side --force-conflicts --field-manager=agent-sandbox -f - <<'EOF'
+                              apiVersion: v1
+                              kind: ServiceAccount
+                              metadata:
+                                name: kube-network-policies
+                                namespace: kube-system
+                              ---
+                              apiVersion: rbac.authorization.k8s.io/v1
+                              kind: ClusterRole
+                              metadata:
+                                name: kube-network-policies
+                              rules:
+                                - apiGroups: [""]
+                                  resources: ["pods", "namespaces"]
+                                  verbs: ["list", "watch"]
+                                - apiGroups: ["networking.k8s.io"]
+                                  resources: ["networkpolicies"]
+                                  verbs: ["list", "watch"]
+                              ---
+                              apiVersion: rbac.authorization.k8s.io/v1
+                              kind: ClusterRoleBinding
+                              metadata:
+                                name: kube-network-policies
+                              roleRef:
+                                apiGroup: rbac.authorization.k8s.io
+                                kind: ClusterRole
+                                name: kube-network-policies
+                              subjects:
+                                - kind: ServiceAccount
+                                  name: kube-network-policies
+                                  namespace: kube-system
+                              ---
+                              apiVersion: apps/v1
+                              kind: DaemonSet
+                              metadata:
+                                name: kube-network-policies
+                                namespace: kube-system
+                                labels:
+                                  app: kube-network-policies
+                                  k8s-app: kube-network-policies
+                              spec:
+                                selector:
+                                  matchLabels:
+                                    app: kube-network-policies
+                                template:
+                                  metadata:
+                                    labels:
+                                      app: kube-network-policies
+                                      k8s-app: kube-network-policies
+                                  spec:
+                                    hostNetwork: true
+                                    priorityClassName: system-node-critical
+                                    serviceAccountName: kube-network-policies
+                                    nodeSelector:
+                                      kubernetes.io/os: linux
+                                    tolerations:
+                                      - operator: Exists
+                                    containers:
+                                      - name: kube-network-policies
+                                        image: registry.k8s.io/networking/kube-network-policies:{{ .Values.kubeNetworkPoliciesVersion }}
+                                        args:
+                                          - /bin/netpol
+                                          - --hostname-override=$(MY_NODE_NAME)
+                                          - --v=2
+                                          - --nfqueue-id=98
+                                          # Upstream defaults to fail-open: packets pass unfiltered while the daemon
+                                          # is down. For a sandbox boundary, drop them instead.
+                                          - --fail-open=false
+                                        env:
+                                          - name: MY_NODE_NAME
+                                            valueFrom:
+                                              fieldRef:
+                                                fieldPath: spec.nodeName
+                                        resources:
+                                          requests:
+                                            cpu: 100m
+                                            memory: 50Mi
+                                        securityContext:
+                                          privileged: true
+                                          capabilities:
+                                            add: ["NET_ADMIN"]
+                                        volumeMounts:
+                                          - name: nri-plugin
+                                            mountPath: /var/run/nri
+                                          - name: netns
+                                            mountPath: /var/run/netns
+                                            mountPropagation: HostToContainer
+                                    volumes:
+                                      - name: nri-plugin
+                                        hostPath:
+                                          path: /var/run/nri
+                                      - name: netns
+                                        hostPath:
+                                          path: /var/run/netns
+                              EOF
+                              kubectl -n kube-system rollout status daemonset/kube-network-policies --timeout=10m
+                          resources:
+                            requests:
+                              cpu: 50m
+                              memory: 64Mi
+                            limits:
+                              memory: 256Mi
                           securityContext:
                             allowPrivilegeEscalation: false
                             readOnlyRootFilesystem: true
