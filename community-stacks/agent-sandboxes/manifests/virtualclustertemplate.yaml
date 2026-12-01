@@ -1,0 +1,233 @@
+# Tenant cluster template: creates a NEW tenant cluster with auto-scaling private
+# nodes from any node provider, and the agent sandbox Stack preinstalled.
+#
+# Apply it to the management API, then create tenant clusters from it:
+#   vcluster platform connect management
+#   kubectl apply -f virtualclustertemplate.yaml
+#   vcluster platform create vcluster sandboxes --project <project> \
+#     --template agent-sandbox-private-nodes \
+#     --set-params nodeProvider=<provider> --set-params baseNodeType=<type> \
+#     --set-params sandboxNodeType=<type>
+# (or in the UI: Projects > <project> > Tenant Clusters > Create > "Agent Sandbox (Private Nodes)")
+#
+# Updating it later: use `kubectl replace -f`, not `kubectl apply`. The platform
+# merges spec.parameters by list position, so applying a version with entries
+# inserted or reordered leaves each entry with the fields of whatever used to sit
+# at its index (a parameter that inherits another's options turns into a dropdown).
+# A replace sends the whole object.
+#
+# It depends on these objects existing first:
+#   - StackTemplate "agent-sandbox"   (agent-sandbox-stack-template.yaml)
+#   - A NodeProvider whose nodes meet vNode's requirements: Linux kernel 6.1+ with
+#     cgroups v2 and containerd 1.7 or 2.0. Its name goes in the nodeProvider
+#     parameter, and two of its node types in baseNodeType and sandboxNodeType.
+#     List them with `kubectl get nodetypes` on the management API: a node type is
+#     named <provider>.<type>, and either form works here. Provider-specific
+#     settings (region, network, credentials) come from the NodeProvider itself.
+#
+# Compatibility with the "agent-sandbox" StackTemplate:
+#   - Only parameters the StackTemplate declares are passed (vnodeIsolation,
+#     systemNodeRole, warmPoolType, sandboxEgress, warmPoolReplicas); option lists
+#     and ranges match its definitions. vnodeIsolation is fixed to per-pod, not a
+#     parameter.
+#   - podCIDR is not passed: the Stack reads networking.podCIDR from the cluster.
+#   - The Stack installs one sandbox type, python-template or chrome-template, picked
+#     by warmPoolType, with its warm pool. Claims must name a warm pool, so a type
+#     without one could not be claimed.
+#   - Flannel is disabled, so the Stack's networkPolicyMode auto finds no CNI and
+#     installs Calico. systemNodeRole is base, this template's always-on base pool.
+#   - Sandboxes request 250m CPU / 512 MiB (Python) or 500m / 1 GiB (Chrome); pick a
+#     sandboxNodeType that fits several of them.
+apiVersion: management.loft.sh/v1
+kind: VirtualClusterTemplate
+metadata:
+  name: agent-sandbox-private-nodes
+  annotations:
+    vcluster.com/template-icon: https://agent-sandbox.sigs.k8s.io/assets/icons/color_logo.svg
+spec:
+  displayName: Agent Sandbox (Private Nodes)
+  description: >-
+    Tenant cluster with auto-scaling private nodes from a node provider of your
+    choice, Calico, vNode, and the Kubernetes Agent Sandbox with hardened,
+    vNode-isolated Python or Chrome sandboxes served from a warm pool.
+  parameters:
+    # Sandboxes. Passed through to the Stack; definitions mirror the StackTemplate's.
+    - variable: warmPoolReplicas
+      label: Warm sandboxes
+      description: Sandboxes kept ready; they also keep at least one sandbox node running.
+      type: number
+      min: 0
+      max: 200
+      defaultValue: "2"
+      section: Sandboxes
+    - variable: warmPoolType
+      label: Sandbox type
+      description: >-
+        The one sandbox type this cluster offers, served from its warm pool
+        (python-pool or chrome-pool). python: the Python runtime, reached
+        through the Sandbox Router. chrome: Chromium with the DevTools Protocol, reached
+        with kubectl port-forward (Chromium binds it to localhost only).
+      type: string
+      options:
+        - python
+        - chrome
+      defaultValue: python
+      section: Sandboxes
+    - variable: sandboxEgress
+      label: Sandbox egress
+      description: >-
+        public-internet allows public IPs only (private ranges and metadata blocked;
+        needed for pip install). none blocks all egress.
+      type: string
+      options:
+        - public-internet
+        - none
+      defaultValue: public-internet
+      section: Sandboxes
+
+    # Nodes
+    - variable: nodeProvider
+      label: Node provider
+      description: >-
+        Name of the NodeProvider that creates this cluster's private nodes. Its nodes
+        must meet vNode's requirements (kernel 6.1+, cgroups v2, containerd 1.7 or 2.0).
+        Cannot be changed after creation.
+      type: string
+      required: true
+      section: Nodes
+    - variable: baseNodeType
+      label: Base node type
+      description: >-
+        Node type of the always-on base node, from that provider (kubectl get nodetypes).
+        It runs Calico's control components, the Agent Sandbox controller, the routers
+        and the Stack's install jobs: give it at least 2 vCPUs and 8 GiB.
+      type: string
+      required: true
+      section: Nodes
+    - variable: sandboxNodeType
+      label: Sandbox node type
+      description: >-
+        Node type of the autoscaled sandbox nodes, from the same provider. Nodes are
+        added for pending sandboxes and removed once empty.
+      type: string
+      required: true
+      section: Nodes
+    - variable: maxCPU
+      label: Max sandbox pool vCPUs
+      description: >-
+        Upper bound Karpenter may provision for the sandbox pool. The Stack's
+        sandbox namespace quota (32 CPU limits by default) also caps sandboxes.
+      type: number
+      min: 4
+      max: 1000
+      defaultValue: "64"
+      section: Nodes
+    - variable: maxMemory
+      label: Max sandbox pool memory (Gi)
+      type: number
+      min: 8
+      max: 4000
+      defaultValue: "256"
+      section: Nodes
+  template:
+    metadata: {}
+    instanceTemplate:
+      metadata: {}
+    pro:
+      enabled: true
+    helmRelease:
+      chart:
+        version: 0.37.2
+      values: |-
+        controlPlane:
+          service:
+            # Private nodes join the control plane through this load balancer. The
+            # annotations are for the AWS Load Balancer Controller on an EKS control
+            # plane cluster; replace them for another control plane cluster.
+            annotations:
+              service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+              service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+            spec:
+              type: LoadBalancer
+          advanced:
+            cloudControllerManager:
+              enabled: true
+
+        networking:
+          # The Stack reads this from the cluster for Calico's IP pool.
+          podCIDR: 10.244.0.0/16
+          serviceCIDR: 10.96.0.0/16
+
+        privateNodes:
+          enabled: true
+          autoNodes:
+            - provider: "{{ .Values.nodeProvider }}"
+              # Always-on node: Calico control components, the Agent Sandbox
+              # controller and routers, and the Stack's install jobs start here
+              # without waiting for Karpenter.
+              static:
+                - name: base
+                  quantity: 1
+                  nodeTypeSelector:
+                    # Matches a node type by name, with or without the
+                    # "<provider>." prefix, for any provider.
+                    - property: vcluster.com/node-type
+                      value: "{{ .Values.baseNodeType }}"
+                  nodeLabels:
+                    pool.agent-sandbox.io/role: base
+              dynamic:
+                - name: sandboxes
+                  nodeTypeSelector:
+                    - property: vcluster.com/node-type
+                      value: "{{ .Values.sandboxNodeType }}"
+                  nodeLabels:
+                    pool.agent-sandbox.io/role: sandbox
+                  limits:
+                    cpu: "{{ .Values.maxCPU }}"
+                    memory: "{{ .Values.maxMemory }}Gi"
+                  disruption:
+                    # Only remove empty nodes. Consolidating underutilized nodes would
+                    # evict running sandboxes and kill live agent sessions.
+                    consolidationPolicy: WhenEmpty
+                    consolidateAfter: 15m
+                    budgets:
+                      - nodes: "1"
+                  # Replace nodes monthly so they pick up the latest image and kernel.
+                  expireAfter: 720h
+                  terminationGracePeriod: 30m
+        deploy:
+          cni:
+            flannel:
+              # The Stack then finds no CNI and installs Calico, which enforces the
+              # sandboxes' NetworkPolicies.
+              enabled: false
+          localPathProvisioner:
+            # Backs each sandbox's workspace volume on the node's root disk.
+            enabled: true
+          # The agent-sandbox Stack, deployed with every tenant cluster created from
+          # this template. Parameters not listed here take the StackTemplate's
+          # defaults. Because it is declared here, the platform recreates the Stack
+          # if it is deleted from the cluster; delete the tenant cluster instead.
+          stacks:
+            - name: agent-sandbox
+              displayName: Agent Sandbox
+              templateRef:
+                name: agent-sandbox
+              parameters:
+                # Fixed rather than a parameter: per-namespace would let sandboxes
+                # in the shared sandbox namespace see each other's processes.
+                vnodeIsolation: per-pod
+                # The base pool's label: system components stay off the autoscaled
+                # sandbox nodes, so those empty out and are removed.
+                systemNodeRole: base
+                warmPoolType: "{{ .Values.warmPoolType }}"
+                sandboxEgress: "{{ .Values.sandboxEgress }}"
+                warmPoolReplicas: "{{ .Values.warmPoolReplicas }}"
+              defaults:
+                taskTimeout: 15m
+              # A task removed from the StackTemplate is uninstalled, not left behind.
+              prunePolicy: Prune
+    accessPoint:
+      ingress: {}
+    spaceTemplate:
+      metadata: {}

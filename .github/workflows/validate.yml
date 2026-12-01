@@ -83,7 +83,7 @@ jobs:
       - name: Set up manifest validation prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install --yes ripgrep python3-yaml
+          sudo apt-get install --yes ripgrep python3-yaml jq
       - name: Run discovered integration checks
         run: python3 hack/validate_stacks.py --run-checks
       - name: Start vCluster Platform

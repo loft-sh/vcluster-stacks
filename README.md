@@ -23,6 +23,7 @@ certification requirements.
 | [NVIDIA Dynamo](certified-stacks/nvidia-dynamo/) | One runtime per cluster or control plane cluster | Dynamo operator, NATS, and etcd |
 | [Saturn Cloud Enterprise](certified-stacks/saturn/) | One installation per cluster or control plane cluster | Saturn Cloud Helm operator and Enterprise components |
 | [NVIDIA NVKE management plane](certified-stacks/nvidia-nvke-mgmt/) | One installation per cluster, from an NVKR release | Release verification and NVKE management services |
+| [NVIDIA NVSentinel](certified-stacks/nvsentinel/) | One installation per cluster that runs the NVIDIA GPU Operator | GPU health monitoring, fault quarantine, and optional drain and remediation |
 
 **Community Stacks** are contributions from community members, partners, and
 vCluster Labs. They are installed manually and do not carry formal vCluster
@@ -32,8 +33,10 @@ Stack Certified or automatically add it to your Platform installation.
 | Integration | Purpose |
 | --- | --- |
 | [OpenClaw](community-stacks/openclaw/) | Agent gateway with a local or external model backend |
-| [NVIDIA GPU Operator](community-stacks/nvidia-gpu-operator/) | GPU Operator and NVSentinel with readiness gates and a GPU smoke test |
+| [NVIDIA GPU Operator](community-stacks/nvidia-gpu-operator/) | GPU Operator with readiness gates, a GPU smoke test, and the NVSentinel Stack |
 | [Metered inference](community-stacks/metered-inference/) | Inference gateway, model serving, token metering, and showback |
+| [Radar](community-stacks/radar/) | Kubernetes UI and MCP server for a cluster or control plane cluster |
+| [Agent Sandboxes](community-stacks/agent-sandboxes/) | Isolated, short-lived sandboxes for AI agents on clusters with private nodes |
 
 Check each integration's README for requirements, tested configurations,
 limitations, and installation instructions. Report repository problems through

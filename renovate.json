@@ -76,6 +76,14 @@
     },
     {
       "customType": "regex",
+      "description": "NVSentinel: chart and release versions pinned as parameter defaults",
+      "fileMatch": ["^certified-stacks/nvsentinel/stacktemplate\\.yaml$", "^certified-stacks/nvsentinel/apps/.+\\.yaml$"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: registryUrl=(?<registryUrl>\\S+))?\\s+defaultValue: [\"']?(?<currentValue>[^\\s\"']+)[\"']?"
+      ]
+    },
+    {
+      "customType": "regex",
       "description": "NVIDIA GPU Operator: vCluster version pinned in the tenant cluster template",
       "fileMatch": ["^community-stacks/nvidia-gpu-operator/virtualclustertemplate\\.yaml$"],
       "matchStrings": [
@@ -94,6 +102,22 @@
       "customType": "regex",
       "description": "NVIDIA NVKE management plane: vCluster version pinned in the tenant cluster templates",
       "fileMatch": ["^certified-stacks/nvidia-nvke-mgmt/virtualclustertemplate-.+\\.yaml$"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: extractVersion=(?<extractVersion>\\S+))?\\s+version: \"?(?<currentValue>[^\\s\"]+)\"?"
+      ]
+    },
+    {
+      "customType": "regex",
+      "description": "Radar: chart version pinned in the App",
+      "fileMatch": ["^community-stacks/radar/apps/.+\\.yaml$"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+version: \"?(?<currentValue>[^\\s\"]+)\"?"
+      ]
+    },
+    {
+      "customType": "regex",
+      "description": "Radar: vCluster version pinned in the tenant cluster template",
+      "fileMatch": ["^community-stacks/radar/virtualclustertemplate\\.yaml$"],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: extractVersion=(?<extractVersion>\\S+))?\\s+version: \"?(?<currentValue>[^\\s\"]+)\"?"
       ]
