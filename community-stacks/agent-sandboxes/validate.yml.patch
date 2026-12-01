@@ -1,0 +1,35 @@
+--- a/.github/workflows/validate.yml
++++ b/.github/workflows/validate.yml
+@@ -24,6 +24,7 @@
+       - 'community-stacks/openclaw/**'
+       - 'community-stacks/metered-inference/**'
+       - 'community-stacks/nvidia-gpu-operator/**'
++      - 'community-stacks/agent-sandboxes/**'
+       - 'community-stacks/radar/**'
+       - '.github/workflows/validate.yml'
+   pull_request:
+@@ -37,6 +38,7 @@
+       - 'community-stacks/openclaw/**'
+       - 'community-stacks/metered-inference/**'
+       - 'community-stacks/nvidia-gpu-operator/**'
++      - 'community-stacks/agent-sandboxes/**'
+       - 'community-stacks/radar/**'
+       - '.github/workflows/validate.yml'
+ 
+@@ -95,6 +97,8 @@
+         run: ./community-stacks/metered-inference/test-manifests.sh
+       - name: Check NVIDIA GPU Operator manifests
+         run: ./community-stacks/nvidia-gpu-operator/test-manifests.sh
++      - name: Check Agent Sandboxes manifests
++        run: ./community-stacks/agent-sandboxes/test-manifests.sh
+       - name: Check Radar manifests
+         run: ./community-stacks/radar/test-manifests.sh
+       - name: Start vCluster Platform
+@@ -154,6 +158,7 @@
+             community-stacks/openclaw
+             community-stacks/metered-inference
+             community-stacks/nvidia-gpu-operator
++            community-stacks/agent-sandboxes
+             community-stacks/radar
+           )
+           # NUL-separated *.yaml/*.yml files under $1 whose top-level documents are Platform
