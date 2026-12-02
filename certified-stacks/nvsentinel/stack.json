@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "name": "nvsentinel",
+  "displayName": "NVIDIA NVSentinel",
+  "description": "This Stack adds NVSentinel GPU health monitoring and fault handling to a cluster that already runs the NVIDIA GPU Operator.",
+  "author": "vCluster Labs",
+  "readme": "README.md",
+  "platformVersion": ">=5.1.0",
+  "members": [
+    "stacktemplate.yaml",
+    "apps/*.yaml"
+  ]
+}

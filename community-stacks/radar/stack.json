@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "name": "radar",
+  "displayName": "Radar",
+  "description": "This Stack installs Radar, an open source Kubernetes UI for humans and AI agents, in a tenant's cluster or in the control plane cluster.",
+  "author": "vCluster Labs",
+  "icon": "icon.svg",
+  "readme": "README.md",
+  "platformVersion": ">=5.1.0",
+  "members": [
+    "stacktemplate.yaml",
+    "virtualclustertemplate.yaml",
+    "apps/*.yaml"
+  ]
+}
