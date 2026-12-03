@@ -1,5 +1,5 @@
 # Fleet Observability on the control plane cluster: metrics backend, observability connector,
-# Grafana and the ClusterMAX dashboard as one Stack, in dependency order.
+# Grafana and the GPU monitoring dashboard as one Stack, in dependency order.
 #
 # Every task except `connector` references an ArgoCDApplicationTemplate that vCluster Platform
 # bundles (fleet-observability-prometheus, fleet-observability-grafana). The Stack adds ordering,
@@ -180,7 +180,7 @@ spec:
             namespace: vcluster-platform
             name: '{{ .Values.connectorId }}-connector-info'
             jsonPath: '{.data.grafanaUrl}'
-    # The ClusterMAX dashboard, as a ConfigMap the bundled Grafana's sidecar provisions. An App
+    # The GPU monitoring dashboard, as a ConfigMap the bundled Grafana's sidecar provisions. An App
     # task, so it works whether or not the control plane cluster is registered in Argo CD.
     - name: dashboards
       timeout: 10m0s

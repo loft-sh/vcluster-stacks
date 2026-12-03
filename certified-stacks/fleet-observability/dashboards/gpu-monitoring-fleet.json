@@ -1,9 +1,8 @@
 {
-  "uid": "vcluster-clustermax-tenant",
-  "title": "ClusterMAX GPU Monitoring",
+  "uid": "vcluster-gpu-monitoring",
+  "title": "GPU Monitoring (fleet)",
   "tags": [
     "fleet-observability",
-    "clustermax",
     "gpu"
   ],
   "editable": true,
@@ -22,6 +21,20 @@
         "query": "prometheus",
         "label": "Datasource",
         "hide": 0
+      },
+      {
+        "name": "instance",
+        "type": "query",
+        "label": "Cluster",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": "label_values(DCGM_FI_DEV_GPU_TEMP, vcluster_platform_instance)",
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*"
       }
     ]
   },
@@ -29,7 +42,7 @@
     {
       "type": "timeseries",
       "title": "TFLOP/s estimate per GPU",
-      "description": "DCGM_FI_PROF_PIPE_TENSOR_ACTIVE multiplied by the GPU model's peak dense FP16/BF16 tensor TFLOPS (H100 SXM 989, H100 PCIe 756, H200 989, A100 312, L40S 362, L4 121, A10 125, B200 2250, GB200 2500). Rough, as ClusterMAX notes; not MFU.",
+      "description": "DCGM_FI_PROF_PIPE_TENSOR_ACTIVE multiplied by the GPU model's peak dense FP16/BF16 tensor TFLOPS (H100 SXM 989, H100 PCIe 756, H200 989, A100 312, L40S 362, L4 121, A10 125, B200 2250, GB200 2500). Rough; not MFU.",
       "fieldConfig": {
         "defaults": {
           "unit": "none"
@@ -37,8 +50,8 @@
       },
       "targets": [
         {
-          "expr": "sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]H100.*(SXM|HBM3).*\"}) * 989\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]H100.*NVL.*\"}) * 835\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]H100.*PCIe.*\"}) * 756\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]H200.*\"}) * 989\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]A100.*\"}) * 312\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]L40S.*\"}) * 362\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]L4\"}) * 121\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]A10\"}) * 125\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]GB200.*\"}) * 2500\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]B200.*\"}) * 2250",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "sum by (vcluster_platform_instance, Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{vcluster_platform_instance=~\"$instance\", modelName=~\"NVIDIA[ -]H100.*(SXM|HBM3).*\"}) * 989\n or sum by (vcluster_platform_instance, Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{vcluster_platform_instance=~\"$instance\", modelName=~\"NVIDIA[ -]H100.*NVL.*\"}) * 835\n or sum by (vcluster_platform_instance, Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{vcluster_platform_instance=~\"$instance\", modelName=~\"NVIDIA[ -]H100.*PCIe.*\"}) * 756\n or sum by (vcluster_platform_instance, Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{vcluster_platform_instance=~\"$instance\", modelName=~\"NVIDIA[ -]H200.*\"}) * 989\n or sum by (vcluster_platform_instance, Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{vcluster_platform_instance=~\"$instance\", modelName=~\"NVIDIA[ -]A100.*\"}) * 312\n or sum by (vcluster_platform_instance, Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{vcluster_platform_instance=~\"$instance\", modelName=~\"NVIDIA[ -]L40S.*\"}) * 362\n or sum by (vcluster_platform_instance, Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{vcluster_platform_instance=~\"$instance\", modelName=~\"NVIDIA[ -]L4\"}) * 121\n or sum by (vcluster_platform_instance, Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{vcluster_platform_instance=~\"$instance\", modelName=~\"NVIDIA[ -]A10\"}) * 125\n or sum by (vcluster_platform_instance, Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{vcluster_platform_instance=~\"$instance\", modelName=~\"NVIDIA[ -]GB200.*\"}) * 2500\n or sum by (vcluster_platform_instance, Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{vcluster_platform_instance=~\"$instance\", modelName=~\"NVIDIA[ -]B200.*\"}) * 2250",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -64,7 +77,7 @@
       "description": "GPU models missing from the peak table. Add them to render-dashboards.py.",
       "targets": [
         {
-          "expr": "count by (Hostname, gpu, modelName) (DCGM_FI_DEV_GPU_TEMP{modelName!~\"NVIDIA[ -]H100.*(SXM|HBM3).*|NVIDIA[ -]H100.*NVL.*|NVIDIA[ -]H100.*PCIe.*|NVIDIA[ -]H200.*|NVIDIA[ -]A100.*|NVIDIA[ -]L40S.*|NVIDIA[ -]L4|NVIDIA[ -]A10|NVIDIA[ -]GB200.*|NVIDIA[ -]B200.*\"})",
+          "expr": "count by (vcluster_platform_instance, Hostname, gpu, modelName) (DCGM_FI_DEV_GPU_TEMP{vcluster_platform_instance=~\"$instance\", modelName!~\"NVIDIA[ -]H100.*(SXM|HBM3).*|NVIDIA[ -]H100.*NVL.*|NVIDIA[ -]H100.*PCIe.*|NVIDIA[ -]H200.*|NVIDIA[ -]A100.*|NVIDIA[ -]L40S.*|NVIDIA[ -]L4|NVIDIA[ -]A10|NVIDIA[ -]GB200.*|NVIDIA[ -]B200.*\"})",
           "legendFormat": "{{modelName}}",
           "refId": "A",
           "datasource": {
@@ -103,8 +116,8 @@
       },
       "targets": [
         {
-          "expr": "DCGM_FI_PROF_SM_ACTIVE",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "DCGM_FI_PROF_SM_ACTIVE{vcluster_platform_instance=~\"$instance\"}",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -135,8 +148,8 @@
       },
       "targets": [
         {
-          "expr": "DCGM_FI_PROF_SM_OCCUPANCY",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "DCGM_FI_PROF_SM_OCCUPANCY{vcluster_platform_instance=~\"$instance\"}",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -167,8 +180,8 @@
       },
       "targets": [
         {
-          "expr": "DCGM_FI_PROF_PIPE_TENSOR_ACTIVE",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{vcluster_platform_instance=~\"$instance\"}",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -199,8 +212,8 @@
       },
       "targets": [
         {
-          "expr": "DCGM_FI_DEV_GPU_UTIL",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "DCGM_FI_DEV_GPU_UTIL{vcluster_platform_instance=~\"$instance\"}",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -231,8 +244,8 @@
       },
       "targets": [
         {
-          "expr": "increase(DCGM_FI_DEV_ECC_SBE_VOL_TOTAL[1h])",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "increase(DCGM_FI_DEV_ECC_SBE_VOL_TOTAL_total{vcluster_platform_instance=~\"$instance\"}[1h])",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -263,8 +276,8 @@
       },
       "targets": [
         {
-          "expr": "increase(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL[1h])",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "increase(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL_total{vcluster_platform_instance=~\"$instance\"}[1h])",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -295,8 +308,8 @@
       },
       "targets": [
         {
-          "expr": "increase(DCGM_FI_DEV_PCIE_REPLAY_COUNTER[10m])",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "increase(DCGM_FI_DEV_PCIE_REPLAY_COUNTER_total{vcluster_platform_instance=~\"$instance\"}[10m])",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -327,8 +340,8 @@
       },
       "targets": [
         {
-          "expr": "DCGM_FI_DEV_XID_ERRORS",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "DCGM_FI_DEV_XID_ERRORS{vcluster_platform_instance=~\"$instance\"}",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -359,8 +372,8 @@
       },
       "targets": [
         {
-          "expr": "DCGM_FI_PROF_NVLINK_RX_BYTES",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "DCGM_FI_PROF_NVLINK_RX_BYTES{vcluster_platform_instance=~\"$instance\"}",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -391,8 +404,8 @@
       },
       "targets": [
         {
-          "expr": "DCGM_FI_PROF_NVLINK_TX_BYTES",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "DCGM_FI_PROF_NVLINK_TX_BYTES{vcluster_platform_instance=~\"$instance\"}",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -423,8 +436,8 @@
       },
       "targets": [
         {
-          "expr": "DCGM_FI_PROF_PCIE_RX_BYTES",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "DCGM_FI_PROF_PCIE_RX_BYTES{vcluster_platform_instance=~\"$instance\"}",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -455,8 +468,8 @@
       },
       "targets": [
         {
-          "expr": "DCGM_FI_PROF_PCIE_TX_BYTES",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "DCGM_FI_PROF_PCIE_TX_BYTES{vcluster_platform_instance=~\"$instance\"}",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -487,8 +500,8 @@
       },
       "targets": [
         {
-          "expr": "DCGM_FI_DEV_GPU_TEMP",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "DCGM_FI_DEV_GPU_TEMP{vcluster_platform_instance=~\"$instance\"}",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -519,8 +532,8 @@
       },
       "targets": [
         {
-          "expr": "DCGM_FI_DEV_MEMORY_TEMP",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "DCGM_FI_DEV_MEMORY_TEMP{vcluster_platform_instance=~\"$instance\"}",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -551,8 +564,8 @@
       },
       "targets": [
         {
-          "expr": "DCGM_FI_DEV_POWER_USAGE",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "DCGM_FI_DEV_POWER_USAGE{vcluster_platform_instance=~\"$instance\"}",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -583,8 +596,8 @@
       },
       "targets": [
         {
-          "expr": "DCGM_FI_DEV_FB_USED",
-          "legendFormat": "{{Hostname}} gpu{{gpu}}",
+          "expr": "DCGM_FI_DEV_FB_USED{vcluster_platform_instance=~\"$instance\"}",
+          "legendFormat": "{{vcluster_platform_instance}} {{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -610,7 +623,7 @@
       "description": "Jobs named gpu-healthcheck-* with a failed pod. Details are in the gpu-healthcheck-* ConfigMaps of the monitoring namespace.",
       "targets": [
         {
-          "expr": "max by (job_name) (kube_job_status_failed{job_name=~\"gpu-healthcheck-.*\"})",
+          "expr": "max by (vcluster_platform_instance, k8s_job_name) (k8s_job_failed_pods{vcluster_platform_instance=~\"$instance\", k8s_job_name=~\"gpu-healthcheck-.*\"})",
           "format": "table",
           "instant": true,
           "refId": "A",
@@ -637,7 +650,7 @@
       "title": "Active health checks: successful runs",
       "targets": [
         {
-          "expr": "max by (job_name) (kube_job_status_succeeded{job_name=~\"gpu-healthcheck-.*\"})",
+          "expr": "max by (vcluster_platform_instance, k8s_job_name) (k8s_job_successful_pods{vcluster_platform_instance=~\"$instance\", k8s_job_name=~\"gpu-healthcheck-.*\"})",
           "format": "table",
           "instant": true,
           "refId": "A",
@@ -664,7 +677,7 @@
       "title": "GPU nodes NotReady",
       "targets": [
         {
-          "expr": "max by (node) (kube_node_status_condition{condition=\"Ready\", status=\"true\"} == 0 and on (node) kube_node_status_capacity{resource=\"nvidia_com_gpu\"} > 0)",
+          "expr": "max by (vcluster_platform_instance, k8s_node_name) (k8s_node_condition_ready{vcluster_platform_instance=~\"$instance\"} == 0)",
           "format": "table",
           "instant": true,
           "refId": "A",
@@ -687,5 +700,5 @@
       }
     }
   ],
-  "description": "Fields and checks the ClusterMAX monitoring criteria name, from dcgm-exporter and the active health-check Jobs. Shipped by the Fleet Observability certified Stack."
+  "description": "GPU utilization, error and health fields from dcgm-exporter and the active health-check Jobs. Shipped by the Fleet Observability certified Stack."
 }

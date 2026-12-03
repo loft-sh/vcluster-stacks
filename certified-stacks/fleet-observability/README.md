@@ -1,6 +1,6 @@
 # Fleet Observability Certified Stack
 
-Installs vCluster Platform Fleet Observability as Stacks: once on the control plane cluster that runs Platform, and once per cluster. Clusters created from the bundled tenant template report metrics from first boot. A GPU variant adds the NVIDIA exporters the bundled GPU dashboards read, tenant-level monitoring and alerting in a `monitoring` namespace, and weekly active GPU health checks, which together cover the ClusterMAX monitoring and health-check criteria that a Stack can cover (see ClusterMAX coverage).
+Installs vCluster Platform Fleet Observability as Stacks: once on the control plane cluster that runs Platform, and once per cluster. Clusters created from the bundled tenant template report metrics from first boot. A GPU variant adds the NVIDIA exporters the bundled GPU dashboards read, tenant-level monitoring and alerting in a `monitoring` namespace, and weekly active GPU health checks on idle nodes.
 
 Needs vCluster Platform 5.0 or later and vCluster 0.38 or later. Both carry credential delivery: a cluster whose `vcluster.yaml` sets `integrations.observability` fetches a scoped metrics-writer key from Platform and writes it as the `metrics-writer` Secret in its `observability` namespace. The collector mounts that Secret. Nothing in this Stack handles keys by hand.
 
@@ -25,7 +25,7 @@ Three StackTemplates and one VirtualClusterTemplate:
 | --- | --- | --- |
 | `fleet-observability-host` | the control plane cluster that runs Platform | Prometheus backend, observability connector Secret, Grafana. Install once. |
 | `fleet-observability-cluster` | a cluster | The cluster collector. |
-| `fleet-observability-gpu-cluster` | a cluster with GPU nodes | The collector plus NVIDIA GPU Operator (dcgm-exporter with pod attribution and the ClusterMAX DCGM fields), readiness gates, Fleet Intelligence Agent, kube-prometheus-stack with GPU alert rules in `monitoring`, and weekly active health checks. |
+| `fleet-observability-gpu-cluster` | a cluster with GPU nodes | The collector plus NVIDIA GPU Operator (dcgm-exporter with pod attribution and extra DCGM fields), readiness gates, Fleet Intelligence Agent, kube-prometheus-stack with GPU alert rules in `monitoring`, and weekly active health checks. |
 | `fleet-observability-tenant` | creates a cluster | A cluster with both integrations set and the matching Stack installed through `deploy.stacks`. Two switches: `privateNodes` (shared nodes on the control plane cluster, or a private-nodes cluster that waits for nodes) and `gpu` (collector only, or collector plus the GPU exporters). Copy it and set your defaults. |
 
 The Argo CD tasks reference ArgoCDApplicationTemplates that Platform bundles: `fleet-observability-prometheus`, `fleet-observability-grafana`, `cluster-collector`, `fleet-intelligence-agent`. The GPU Operator task carries the bundled `nvidia-gpu-operator` template's Argo CD spec inline, because that template cannot take extra DCGM fields through its parameters; the test script checks the copy against the bundled template. The Stacks add ordering, a shared parameter set, the connector Secret, the readiness gates, tenant monitoring and the health checks. The Apps in `apps/` run either the Platform image (connector, gate, health-check dispatcher) or a chart (kube-prometheus-stack).
@@ -51,10 +51,10 @@ The Argo CD tasks reference ArgoCDApplicationTemplates that Platform bundles: `f
 | `apps/01-gpu-gate.yaml` | App: readiness gate Job, adapted from the community NVIDIA GPU Operator stack. |
 | `apps/02-skip-monitoring.yaml` | App: marker ConfigMap for the monitoring tasks when their switch is off. |
 | `apps/03-kube-prometheus-stack.yaml` | App: kube-prometheus-stack chart for the tenant's `monitoring` namespace. |
-| `apps/04-gpu-rules.yaml` | App: the GPU PrometheusRule and the tenant copy of the ClusterMAX dashboard (generated part). |
+| `apps/04-gpu-rules.yaml` | App: the GPU PrometheusRule and the tenant copy of the GPU monitoring dashboard (generated part). |
 | `apps/05-health-checks.yaml` | App: the active health-check CronJobs, runner script and RBAC. |
-| `apps/06-dashboards.yaml` | App: the fleet copy of the ClusterMAX dashboard for the control plane Grafana (generated). |
-| `dashboards/`, `render-dashboards.py` | The ClusterMAX dashboard source and the script that writes both copies. |
+| `apps/06-dashboards.yaml` | App: the fleet copy of the GPU monitoring dashboard for the control plane Grafana (generated). |
+| `dashboards/`, `render-dashboards.py` | The GPU monitoring dashboard source and the script that writes both copies. |
 | `example/stackinstance-*.yaml` | StackInstances for each Stack. |
 | `example/vcluster-template-gpu-private-nodes.yaml`, `example/nodeprofiles.yaml` | Not bundled. A provider-backed private GPU node pool template to copy and fill with your node provider. |
 | `example/vcluster-template-gpu-manual-nodes.yaml` | Not bundled. A private-nodes GPU template for machines joined by hand or by a machine layer outside Platform. |
@@ -100,7 +100,7 @@ GPU variant only:
 | `minGPUs` | `1` | Allocatable `nvidia.com/gpu` the scheduler must advertise before the exporters start. |
 | `driverPreinstalled` | `false` | Skip the GPU Operator driver; the node image already carries it. |
 | `gpuOperatorVersion`, `fleetIntelligenceAgentVersion` | pinned | Chart versions. |
-| `tenantMonitoring` | `true` | kube-prometheus-stack in `monitoring` with the GPU alert rules and the ClusterMAX dashboard. |
+| `tenantMonitoring` | `true` | kube-prometheus-stack in `monitoring` with the GPU alert rules and the GPU monitoring dashboard. |
 | `alertWebhookUrl` | empty | Alertmanager sends every alert to this webhook. Empty keeps alerts in Alertmanager and Grafana only. |
 | `grafanaAdminPassword` | empty | Tenant Grafana admin password. Empty lets the chart generate one, stored in the release's grafana Secret. |
 | `healthChecks` | `true` | Weekly active health checks on idle GPU nodes. |
@@ -247,7 +247,7 @@ If the node provider offers only GPU node types, run everything on the GPU pool:
 
 ## Tenant monitoring and alerting
 
-With `tenantMonitoring` on (the default), the GPU Stack installs kube-prometheus-stack into the cluster's `monitoring` namespace: Prometheus, Alertmanager, Grafana, node-exporter and kube-state-metrics, which is what the ClusterMAX checklist inspects with `helm list -n monitoring` and `kubectl get pods -n monitoring`. Prometheus selects every ServiceMonitor, PodMonitor and PrometheusRule in the cluster, so it scrapes dcgm-exporter (the GPU Operator's ServiceMonitor) and loads the Stack's GPU rules.
+With `tenantMonitoring` on (the default), the GPU Stack installs kube-prometheus-stack into the cluster's `monitoring` namespace: Prometheus, Alertmanager, Grafana, node-exporter and kube-state-metrics, all visible with `helm list -n monitoring` and `kubectl get pods -n monitoring`. Prometheus selects every ServiceMonitor, PodMonitor and PrometheusRule in the cluster, so it scrapes dcgm-exporter (the GPU Operator's ServiceMonitor) and loads the Stack's GPU rules.
 
 The rules (`apps/04-gpu-rules.yaml`, group `fleet-observability-gpu`): XID errors and GPU fell off the bus (XID 79), ECC double-bit and single-bit volatile errors, PCIe replays, GPU and memory temperature, row-remap failure, exporter down, failed active health checks, GPU node NotReady or cordoned, and a labeled heuristic for stalled jobs. Thresholds for the two temperature rules are App parameters.
 
@@ -263,7 +263,7 @@ and sign in as `admin` with `grafanaAdminPassword`, or, when that was left empty
 kubectl -n monitoring get secret -l app.kubernetes.io/name=grafana -o jsonpath='{.items[0].data.admin-password}' | base64 -d
 ```
 
-The ClusterMAX dashboard is provisioned there and, as a fleet-wide copy, in the control plane Grafana.
+The GPU monitoring dashboard is provisioned there and, as a fleet-wide copy, in the control plane Grafana.
 
 Fleet-level alerting (rules on the control plane Grafana over every cluster) is not part of this Stack: the Platform query proxy that Grafana reads through authenticates the signed-in user, so server-side rule evaluation has no identity. See Engineering handover.
 
@@ -277,23 +277,9 @@ With `healthChecks` on (the default), the GPU Stack installs the CronJob `gpu-he
 | `nccl` | on | `ghcr.io/coreweave/nccl-tests` (CUDA 12.2 build, runs on driver 535 and newer) | `all_reduce_perf` over every GPU on the node, data-checked, exits 0; with `ncclMinBusBandwidth` set, also meets that bus bandwidth. |
 | `gpu-burn` | off | `docker.io/oguzpastirmaci/gpu-burn` (community) | 300 s with tensor cores and no `FAULTY` in the output. |
 | `nvbandwidth` | off | `ghcr.io/slapshin/nvbw` (community build of NVIDIA/nvbandwidth on CUDA 12.8, runs on driver 570 and newer) | `nvbandwidth -t host_to_device_memcpy_ce device_to_host_memcpy_ce` exits 0 with a `SUM` bandwidth line for both directions and no `ERROR` line (nvbandwidth exits 0 even when a testcase is waived or fails). A single-node PCIe check; set `nvbandwidthImage` to run your own build. |
-| `ib-write-bw` | off | perftest in the nccl-tests image | Loopback `ib_write_bw` on the node's RDMA device. A smoke test, not the pairwise two-node test ClusterMAX names. |
+| `ib-write-bw` | off | perftest in the nccl-tests image | Loopback `ib_write_bw` on the node's RDMA device. A smoke test, not a pairwise two-node test. |
 
-Results surface three ways: a node label `fleet-observability.vcluster.com/healthcheck-<check>` (`pass`, `fail`, `skipped-busy`, `skipped-cordoned`) with a timestamp annotation, a ConfigMap `gpu-healthcheck-<check>-<node>` in `monitoring` with the last 40 lines of output, and the Jobs themselves, which kube-state-metrics exports to the tenant Prometheus (`kube_job_status_failed`, alert `GpuHealthCheckFailed`) and the collector exports to the fleet (`k8s_job_failed_pods`, the ClusterMAX dashboard's health-check tables). With `cordonOnFailure` on (the default), a failed node is also cordoned and labeled `k8saas.nvidia.com/cordon-by=fleet-observability-healthcheck` with the check as `cordon-reason`, the keys NVIDIA's node tooling uses, so operators can tell this cordon from others; uncordon it after repair. Run everything now with `kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-weekly run-now`, or one check with `--from=cronjob/gpu-healthcheck-<check>` (those five CronJobs are suspended templates).
-
-## ClusterMAX coverage
-
-| ClusterMAX item | Where |
-| --- | --- |
-| kube-prometheus-stack, node-exporter, kube-state-metrics, dcgm-exporter visible in `monitoring` | `tenantMonitoring`; dcgm-exporter stays in `gpu-operator` and is scraped by ServiceMonitor |
-| `DCGM_FI_PROF_SM_ACTIVE`, `DCGM_FI_PROF_SM_OCCUPANCY`, `DCGM_FI_PROF_PIPE_TENSOR_ACTIVE`, `DCGM_FI_DEV_PCIE_REPLAY_COUNTER`, `DCGM_FI_DEV_ECC_SBE_VOL_TOTAL`, ECC DBE, NVLink RX/TX | the inline GPU Operator task's field list; panels on the ClusterMAX dashboard |
-| TFLOP/s estimate | the dashboard's first panel: `DCGM_FI_PROF_PIPE_TENSOR_ACTIVE` times the model's peak dense FP16/BF16 tensor TFLOPS (table in `render-dashboards.py`); a second panel lists GPU models missing from the table |
-| Integrated alerting | Alertmanager with `alertWebhookUrl`, the GPU PrometheusRule, Editor-role Grafana |
-| Weekly active checks on idle nodes (`dcgmi diag -r 3`, nccl-tests, gpu-burn, nvbandwidth) | `healthChecks` |
-| Automated cordon on failure | `cordonOnFailure` for active checks, on by default. Cordon on passive faults is not part of this Stack (see Known limitations) |
-| Passive checks: XID 79, ECC, PCIe, thermals, stalled jobs | the PrometheusRule |
-
-Not covered by this Stack: pairwise `ib_write_bw` across nodes, TinyMeg2 and Megatron runs, dmesg and syslog shipping, fleet-level alerting, automatic cordon on passive GPU faults, and automated drain or replace. See Engineering handover.
+Results surface three ways: a node label `fleet-observability.vcluster.com/healthcheck-<check>` (`pass`, `fail`, `skipped-busy`, `skipped-cordoned`) with a timestamp annotation, a ConfigMap `gpu-healthcheck-<check>-<node>` in `monitoring` with the last 40 lines of output, and the Jobs themselves, which kube-state-metrics exports to the tenant Prometheus (`kube_job_status_failed`, alert `GpuHealthCheckFailed`) and the collector exports to the fleet (`k8s_job_failed_pods`, the GPU monitoring dashboard's health-check tables). With `cordonOnFailure` on (the default), a failed node is also cordoned and labeled `k8saas.nvidia.com/cordon-by=fleet-observability-healthcheck` with the check as `cordon-reason`, the keys NVIDIA's node tooling uses, so operators can tell this cordon from others; uncordon it after repair. Run everything now with `kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-weekly run-now`, or one check with `--from=cronjob/gpu-healthcheck-<check>` (those five CronJobs are suspended templates).
 
 ## Upgrade
 
@@ -313,7 +299,7 @@ Open questions for the Platform and vCluster teams, found while building and tes
 
 - **Fleet-level alerting.** The query proxy authenticates the signed-in user's cookie, so the control plane Grafana cannot evaluate alert rules server-side. A service identity for the proxy, or alert evaluation in the gateway, would allow fleet-wide rules; until then alerting is per cluster.
 - **Bundled `nvidia-gpu-operator` template, DCGM injection.** Expose `dcgm.env` so `DCGM_ENABLE_INJECTION_APIS=1` can be set for fault-injection tests on real hardware.
-- **Bundled `nvidia-gpu-operator` template.** A DCGM field-list parameter (or the six ClusterMAX fields in its default list and the ServiceMonitor on) would let this Stack stop carrying the operator's Argo CD spec inline.
+- **Bundled `nvidia-gpu-operator` template.** A DCGM field-list parameter (or this Stack's six extra fields in its default list and the ServiceMonitor on) would let this Stack stop carrying the operator's Argo CD spec inline.
 - **Bundled `fleet-observability-prometheus` and `fleet-observability-grafana`.** Rule files and Alertmanager on the backend, and `sidecar.alerts` plus an Editor group on Grafana, so fleet dashboards and rules can be provisioned from ConfigMaps and operators can edit.
 - **`platformHost`.** The certified-stack loader could fill it from `LOFT_HOST` as the bundled Grafana template does, and the Fleet Observability page could offer an Install action that creates the host StackInstance.
 - **Argo CD registration of the control plane cluster** goes through the Platform proxy URL; on a loft.host tunnel that takes the tunnel down. An in-cluster registration option would remove the only operational hazard the host Stack has.

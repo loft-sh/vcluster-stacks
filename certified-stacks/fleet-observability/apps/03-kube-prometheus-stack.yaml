@@ -1,6 +1,5 @@
-# Tenant-level monitoring: kube-prometheus-stack in the cluster's `monitoring` namespace, which is
-# what the ClusterMAX evaluator inspects (`helm list -n monitoring`, `kubectl get pods -n
-# monitoring`). Prometheus with Alertmanager, node-exporter, kube-state-metrics and a Grafana
+# Tenant-level monitoring: kube-prometheus-stack in the cluster's `monitoring` namespace, where
+# `helm list -n monitoring` and `kubectl get pods -n monitoring` find it. Prometheus with Alertmanager, node-exporter, kube-state-metrics and a Grafana
 # whose signed-in users are Editors, so tenants can add dashboards and alert rules.
 #
 # Prometheus selects every ServiceMonitor, PodMonitor and PrometheusRule in the cluster, so the

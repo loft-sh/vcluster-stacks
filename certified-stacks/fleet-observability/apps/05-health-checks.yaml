@@ -1,4 +1,4 @@
-# Active GPU health checks: the ClusterMAX "weekly scheduled active health checks on idle nodes".
+# Active GPU health checks: weekly scheduled active health checks on idle GPU nodes.
 #
 # One weekly CronJob (gpu-healthcheck-weekly) runs the enabled checks one after another with the
 # dispatcher script below, so two checks never fight over a node's GPUs. One suspended CronJob
@@ -21,9 +21,9 @@
 #   gpu-burn     gpu-burn with tensor cores for 300s (community image); it prints FAULTY and
 #                exits 0, so the wrapper greps. Off by default.
 #   ib-write-bw  ib_write_bw loopback smoke test (perftest in CoreWeave's image). Off by default:
-#                it needs an RDMA NIC and is not the pairwise two-node test ClusterMAX names.
+#                it needs an RDMA NIC and is not a pairwise two-node test.
 #   nvbandwidth  NVIDIA nvbandwidth host-to-device and device-to-host copy-engine bandwidth on
-#                every GPU, the PCIe validation ClusterMAX names (community image built from
+#                every GPU, which validates PCIe bandwidth (community image built from
 #                NVIDIA/nvbandwidth; NVIDIA publishes none). Off by default.
 #
 # Run every enabled check now: kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-weekly run-now

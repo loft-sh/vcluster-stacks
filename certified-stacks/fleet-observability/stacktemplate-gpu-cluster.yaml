@@ -1,11 +1,11 @@
 # Fleet Observability for a cluster with GPU nodes: the cluster collector, the GPU exporters the
-# bundled dashboards read, and the tenant-level monitoring and active health checks the
-# ClusterMAX criteria expect, gated on GPUs the scheduler can actually see.
+# bundled dashboards read, and tenant-level monitoring with weekly active health checks on idle
+# GPU nodes, gated on GPUs the scheduler can actually see.
 #
 # Argo CD installs every chart. The collector and Fleet Intelligence Agent tasks reference
 # ArgoCDApplicationTemplates vCluster Platform bundles. The GPU Operator task carries
 # the bundled template's Argo CD spec inline because the bundled template cannot take extra DCGM
-# fields through its parameters; the inline copy adds the six fields ClusterMAX names (SM active,
+# fields through its parameters; the inline copy adds six utilization and error fields (SM active,
 # SM occupancy, ECC SBE and DBE volatile totals, NVLink RX and TX bytes) and the ServiceMonitor.
 # test-certified-manifests.sh checks the copy against the bundled template.
 #
@@ -22,11 +22,11 @@
 # Tasks:
 #   monitoring    app: kube-prometheus-stack (or skip); first, its CRDs are needed below
 #   collector     argoCDApplication: the cluster collector, reading the delivered metrics-writer Secret
-#   gpuoperator   argoCDApplication (inline): the NVIDIA GPU Operator with the ClusterMAX DCGM fields
+#   gpuoperator   argoCDApplication (inline): the NVIDIA GPU Operator with the extra DCGM fields
 #   gpuready      app: waits for minGPUs allocatable GPUs, publishes gpucount
 #   dcgmready     app: waits for the nvidia-dcgm DaemonSet to finish rolling out
 #   fleetagent    argoCDApplication: NVIDIA Fleet Intelligence Agent (gpud)
-#   gpurules      app: PrometheusRule with the GPU alerts and the ClusterMAX dashboard (or skip)
+#   gpurules      app: PrometheusRule with the GPU alerts and the GPU monitoring dashboard (or skip)
 #   healthchecks  app: the active health-check CronJobs (or skip)
 #
 # Timeouts: every App `timeout` stays below the Platform per-deploy cap of 30m, and each task
@@ -46,7 +46,7 @@ spec:
   displayName: Fleet Observability - GPU Cluster
   description: >-
     Installs the Fleet Observability cluster collector, the NVIDIA GPU Operator with dcgm-exporter
-    and the ClusterMAX DCGM fields, the Fleet Intelligence Agent, tenant monitoring with GPU
+    and extra DCGM fields, the Fleet Intelligence Agent, tenant monitoring with GPU
     alert rules, and weekly active GPU health checks into a cluster with GPU nodes.
   parameters:
     - variable: argoProject
@@ -89,7 +89,7 @@ spec:
       description: >-
         kube-prometheus-stack in the monitoring namespace with Alertmanager, Grafana (signed-in
         users are Editors), node-exporter and kube-state-metrics, plus the GPU alert rules and the
-        ClusterMAX dashboard. What the ClusterMAX evaluator inspects.
+        GPU monitoring dashboard.
       type: boolean
       defaultValue: "true"
       section: Tenant Monitoring
@@ -118,7 +118,7 @@ spec:
       section: Health Checks
     - variable: diagLevel
       label: dcgmi diag Level
-      description: 1 quick, 2 medium, 3 long (ClusterMAX), 4 adds the extended diagnostics.
+      description: 1 quick, 2 medium, 3 long (default), 4 adds the extended diagnostics.
       type: number
       required: true
       defaultValue: "3"
@@ -150,7 +150,7 @@ spec:
       section: Health Checks
     - variable: cordonOnFailure
       label: Cordon a Node That Fails a Check
-      description: On cordons and labels a node that fails a check, which ClusterMAX expects of an automated system. Off records the result only.
+      description: On cordons and labels a node that fails a check, so the scheduler stops placing work on it. Off records the result only.
       type: boolean
       defaultValue: "true"
       section: Health Checks
@@ -232,7 +232,7 @@ spec:
           collectLogs: "false"
     # The NVIDIA GPU Operator. An inline copy of the Argo CD spec Platform bundles as
     # nvidia-gpu-operator, reduced to this Stack's parameters, with dcgm-exporter configured for
-    # per-pod attribution, the bundled field list plus the six ClusterMAX fields, and a
+    # per-pod attribution, the bundled field list plus six extra fields, and a
     # ServiceMonitor for the tenant Prometheus. Only Stack parameters appear in it: the Stack
     # renders the whole task before Argo CD sees it.
     - name: gpuoperator
@@ -320,7 +320,7 @@ spec:
                         DCGM_EXP_XID_ERRORS_COUNT, counter, Count of XID errors within the last counter window.
                         DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_COUNT_TOTAL, counter, Total number of NVLink FLIT CRC errors.
                         DCGM_FI_DEV_NVLINK_CRC_DATA_ERROR_COUNT_TOTAL, counter, Total number of NVLink data CRC errors.
-                        # Added by this Stack: the fields the ClusterMAX monitoring criteria name.
+                        # Added by this Stack: SM activity, ECC volatile totals and NVLink traffic.
                         DCGM_FI_PROF_SM_ACTIVE,    gauge, The ratio of cycles an SM has at least 1 warp assigned.
                         DCGM_FI_PROF_SM_OCCUPANCY, gauge, The ratio of number of warps resident on an SM.
                         DCGM_FI_DEV_ECC_SBE_VOL_TOTAL, counter, Total number of single-bit volatile ECC errors.
@@ -417,7 +417,7 @@ spec:
           project: '{{ .Values.argoProject }}'
           version: '{{ .Values.fleetIntelligenceAgentVersion }}'
           dcgmURL: nvidia-dcgm.gpu-operator.svc:5555
-    # GPU alert rules for the tenant Prometheus and the ClusterMAX dashboard for the tenant
+    # GPU alert rules for the tenant Prometheus and the GPU monitoring dashboard for the tenant
     # Grafana. After the exporters so the rules evaluate against live series from the start.
     - name: gpurules
       dependsOn:

@@ -41,7 +41,7 @@ PARAM_TYPES = {"string", "multiline", "boolean", "number", "password"}
 SKIP_PREFIX = "fleet-observability-skip-"
 # The inline GPU Operator task is a copy of this bundled template with extra DCGM fields.
 BUNDLED_GPU_OPERATOR = "pkg/defaults/argocdtemplates/gpu/nvidia-gpu-operator.yaml"
-CLUSTERMAX_FIELDS = {"DCGM_FI_PROF_SM_ACTIVE", "DCGM_FI_PROF_SM_OCCUPANCY", "DCGM_FI_DEV_ECC_SBE_VOL_TOTAL", "DCGM_FI_DEV_ECC_DBE_VOL_TOTAL", "DCGM_FI_PROF_NVLINK_RX_BYTES", "DCGM_FI_PROF_NVLINK_TX_BYTES"}
+REQUIRED_DCGM_FIELDS = {"DCGM_FI_PROF_SM_ACTIVE", "DCGM_FI_PROF_SM_OCCUPANCY", "DCGM_FI_DEV_ECC_SBE_VOL_TOTAL", "DCGM_FI_DEV_ECC_DBE_VOL_TOTAL", "DCGM_FI_PROF_NVLINK_RX_BYTES", "DCGM_FI_PROF_NVLINK_TX_BYTES"}
 
 # Parameters declared by the ArgoCDApplicationTemplates vCluster Platform bundles, as of
 # loft-enterprise main on 2026-10-28 (pkg/defaults/argocdtemplates). Refresh when a task starts
@@ -280,7 +280,7 @@ for path in stack_files:
                     errors.append(f"{twhere}: inline template uses .Values.{used}, which the StackTemplate does not declare")
                 if task["name"] == "gpuoperator":
                     values = ((ispec.get("source") or {}).get("helm") or {}).get("values", "")
-                    missing = CLUSTERMAX_FIELDS - dcgm_fields(values)
+                    missing = REQUIRED_DCGM_FIELDS - dcgm_fields(values)
                     if missing:
                         errors.append(f"{twhere}: the DCGM field list lacks {sorted(missing)}")
                     if "serviceMonitor" not in values:
