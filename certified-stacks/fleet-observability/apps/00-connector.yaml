@@ -1,0 +1,219 @@
+# The observability connector. A Secret in the Platform namespace labeled as an observability
+# connector and as the fleet default. vCluster Platform reconciles it into the write gateway, the
+# query proxy, the gateway serving certificate and the Grafana datasource ConfigMaps.
+#
+# Only one connector may be the fleet default. A pre-install hook lists the default-labeled
+# Secrets and fails when one exists under a different name, so a second install of this Stack
+# on a Platform that already has a default connector reports that in the task message instead
+# of silently replacing the fleet's gateway.
+#
+# A ConfigMap next to the Secret records the connector name, the gateway Service name and the
+# Grafana URL, so the Stack can read them as outputs without reading the Secret.
+#
+# Stack-driven AppInstances do not apply App parameter defaults, so every value is guarded
+# with `default`.
+apiVersion: management.loft.sh/v1
+kind: App
+metadata:
+  name: fleet-observability-connector
+  labels:
+    app.kubernetes.io/part-of: fleet-observability-stack
+  annotations:
+    vcluster.com/certified: "true"
+spec:
+  displayName: Fleet Observability - Connector
+  description: Registers the metrics backend and Grafana as the fleet observability connector.
+  # Outputs can be read only from a namespace the task deploys into. The Platform namespace is
+  # where the Secret must live, so the release lands there too.
+  defaultNamespace: vcluster-platform
+  wait: true
+  timeout: 5m
+  config:
+    manifests: |-
+      {{- $ns := .Values.platformNamespace | default "vcluster-platform" }}
+      {{- $id := .Values.connectorId | default "fleet-observability" }}
+      {{- $host := .Values.platformHost | default "" | trimSuffix "/" }}
+      {{- if not $host }}{{ fail "platformHost is required" }}{{ end }}
+      {{- $hook := "pre-install,pre-upgrade" }}
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: {{ $id }}-connector-check
+        namespace: {{ $ns }}
+        annotations:
+          helm.sh/hook: {{ $hook }}
+          helm.sh/hook-weight: "-5"
+          helm.sh/hook-delete-policy: before-hook-creation
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata:
+        name: {{ $id }}-connector-check
+        namespace: {{ $ns }}
+        annotations:
+          helm.sh/hook: {{ $hook }}
+          helm.sh/hook-weight: "-5"
+          helm.sh/hook-delete-policy: before-hook-creation
+      rules:
+        - apiGroups: [""]
+          resources: ["secrets"]
+          verbs: ["list"]
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: {{ $id }}-connector-check
+        namespace: {{ $ns }}
+        annotations:
+          helm.sh/hook: {{ $hook }}
+          helm.sh/hook-weight: "-5"
+          helm.sh/hook-delete-policy: before-hook-creation
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: Role
+        name: {{ $id }}-connector-check
+      subjects:
+        - kind: ServiceAccount
+          name: {{ $id }}-connector-check
+          namespace: {{ $ns }}
+      ---
+      # Fails the install when a different Secret is already the fleet default connector.
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: {{ $id }}-connector-check
+        namespace: {{ $ns }}
+        annotations:
+          helm.sh/hook: {{ $hook }}
+          helm.sh/hook-weight: "0"
+          helm.sh/hook-delete-policy: before-hook-creation
+      spec:
+        backoffLimit: 0
+        activeDeadlineSeconds: 120
+        template:
+          spec:
+            serviceAccountName: {{ $id }}-connector-check
+            restartPolicy: Never
+            securityContext:
+              runAsNonRoot: true
+              seccompProfile:
+                type: RuntimeDefault
+            containers:
+              - name: check
+                image: {{ .Values.__image__ | quote }}
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  readOnlyRootFilesystem: true
+                  capabilities:
+                    drop: ["ALL"]
+                resources:
+                  requests:
+                    cpu: 50m
+                    memory: 64Mi
+                  limits:
+                    cpu: 500m
+                    memory: 256Mi
+                env:
+                  - name: HOME
+                    value: /tmp
+                  - name: KUBECACHEDIR
+                    value: /tmp/.kube-cache
+                  - name: PLATFORM_NAMESPACE
+                    value: {{ $ns | quote }}
+                  - name: CONNECTOR_ID
+                    value: {{ $id | quote }}
+                command: ["sh", "-c"]
+                args:
+                  - |
+                    set -eu
+                    existing=$(kubectl -n "$PLATFORM_NAMESPACE" get secret \
+                      -l platform.vcluster.com/fleet-observability-connector=true \
+                      -o jsonpath='{.items[*].metadata.name}')
+                    for name in $existing; do
+                      if [ "$name" != "$CONNECTOR_ID" ]; then
+                        echo "ERROR: Secret $PLATFORM_NAMESPACE/$name is already the fleet default observability connector." >&2
+                        echo "Only one connector may be the fleet default. Remove that connector, or install this Stack with connectorId=$name." >&2
+                        exit 1
+                      fi
+                    done
+                    echo "no conflicting fleet default connector"
+                volumeMounts:
+                  - name: tmp
+                    mountPath: /tmp
+            volumes:
+              - name: tmp
+                emptyDir: {}
+      ---
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: {{ $id }}
+        namespace: {{ $ns }}
+        labels:
+          loft.sh/connector-type: observability
+          platform.vcluster.com/fleet-observability-connector: "true"
+        annotations:
+          loft.sh/display-name: Fleet Observability
+      type: Opaque
+      stringData:
+        # The bundled Prometheus serves HTTPS with client certificate verification against the
+        # shared mTLS Secret; the gateway presents that Secret's certificate.
+        metricsBackendOtlpEndpoint: https://prom-prometheus-server.{{ $ns }}.svc.cluster.local/api/v1/otlp
+        metricsBackendPromQLEndpoint: https://prom-prometheus-server.{{ $ns }}.svc.cluster.local
+        metricsBackendCertSecretName: {{ .Values.metricsBackendCertSecretName | default "metrics-backend-mtls" | quote }}
+        serviceType: {{ .Values.serviceType | default "LoadBalancer" | quote }}
+        {{- with .Values.serviceAnnotations }}
+        serviceAnnotations: |
+          {{- . | nindent 4 }}
+        {{- end }}
+        grafanaUrl: https://grafana.{{ $ns }}.svc.cluster.local
+        grafanaCertSecretName: {{ .Values.grafanaCertSecretName | default "grafana-server-tls" | quote }}
+        fleetObservabilityDashboardUid: {{ .Values.fleetObservabilityDashboardUid | default "vcluster-fleet-observability" | quote }}
+      ---
+      # Read by the Stack as task outputs. Named after the connector so two installs with
+      # different IDs do not collide on Helm ownership before the hook can report the conflict.
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: {{ $id }}-connector-info
+        namespace: {{ .Release.Namespace }}
+      data:
+        connector: {{ $id | quote }}
+        gatewayService: {{ printf "gateway-%s.%s.svc.cluster.local" $id $ns | quote }}
+        grafanaUrl: {{ printf "%s/grafana/" $host | quote }}
+  parameters:
+    - variable: platformNamespace
+      label: Platform namespace
+      type: string
+      defaultValue: vcluster-platform
+    - variable: platformHost
+      label: Platform host
+      description: Externally reachable vCluster Platform URL including the scheme.
+      type: string
+      required: true
+    - variable: connectorId
+      label: Connector ID
+      type: string
+      defaultValue: fleet-observability
+    - variable: serviceType
+      label: Gateway Service type
+      type: string
+      options:
+        - LoadBalancer
+        - ClusterIP
+      defaultValue: LoadBalancer
+    - variable: serviceAnnotations
+      label: Gateway Service annotations
+      type: multiline
+    - variable: metricsBackendCertSecretName
+      label: Backend mTLS Secret name
+      type: string
+      defaultValue: metrics-backend-mtls
+    - variable: grafanaCertSecretName
+      label: Grafana TLS Secret name
+      type: string
+      defaultValue: grafana-server-tls
+    - variable: fleetObservabilityDashboardUid
+      label: Fleet dashboard UID
+      type: string
+      defaultValue: vcluster-fleet-observability
