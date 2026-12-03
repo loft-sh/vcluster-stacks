@@ -28,6 +28,7 @@
 #   fleetagent    argoCDApplication: NVIDIA Fleet Intelligence Agent (gpud)
 #   gpurules      app: PrometheusRule with the GPU alerts and the ClusterMAX dashboard (or skip)
 #   healthchecks  app: the active health-check CronJobs (or skip)
+#   provenance    app: last; records sourceRepository and sourceCommit for the ClusterMAX audit
 #
 # Timeouts: every App `timeout` stays below the Platform per-deploy cap of 30m, and each task
 # timeout exceeds its App timeout. Durations carry seconds (15m0s) because metav1.Duration
@@ -201,6 +202,22 @@ spec:
       required: true
       section: Versions
       defaultValue: 1.3.0
+    - variable: sourceRepository
+      label: Source Repository
+      description: >-
+        Repository this Stack was published from, recorded on the clustermax-stack-provenance
+        ConfigMap in monitoring. Set by the publishing process, not by hand.
+      type: string
+      validation: '^(https://[A-Za-z0-9./_-]+)?$'
+      section: Provenance
+    - variable: sourceCommit
+      label: Source Commit
+      description: >-
+        Full 40-character commit this Stack was published from. Set by the publishing process,
+        not by hand. Empty records no provenance, and the ClusterMAX audit reports it as missing.
+      type: string
+      validation: '^([0-9a-f]{40})?$'
+      section: Provenance
   publishedOutputs:
     - name: gpucount
       fromTask:
@@ -447,3 +464,19 @@ spec:
           cordonOnFailure: '{{ .Values.cordonOnFailure | toString }}'
           ncclMinBusBandwidth: '{{ .Values.ncclMinBusBandwidth }}'
           jobTimeoutMinutes: "45"
+    # Last: the provenance marker the ClusterMAX audit reads. Written after every other task, so
+    # a declared commit means that revision has rolled out. Always the real App: monitoring
+    # exists whether or not tenantMonitoring is on, because the skip App deploys there too.
+    - name: provenance
+      dependsOn:
+        - collector
+        - fleetagent
+        - gpurules
+        - healthchecks
+      timeout: 10m0s
+      app:
+        templateRef:
+          name: fleet-observability-provenance
+        parameters:
+          sourceRepository: '{{ .Values.sourceRepository }}'
+          sourceCommit: '{{ .Values.sourceCommit }}'

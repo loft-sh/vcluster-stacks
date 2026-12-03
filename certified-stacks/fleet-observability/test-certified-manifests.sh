@@ -511,6 +511,30 @@ for path in example_files:
         elif doc.get("kind") != "NodeProfile":
             errors.append(f"{where}: unexpected kind {doc.get('kind')!r} in example/")
 
+# The provenance marker the ClusterMAX audit reads must be written after every other task, so a
+# declared commit means that revision has rolled out, and its commit must be a full SHA.
+gpu_stack = load("stacktemplate-gpu-cluster.yaml")["spec"]
+gpu_tasks = {t["name"]: t for t in gpu_stack["tasks"]}
+if "provenance" not in gpu_tasks:
+    errors.append("stacktemplate-gpu-cluster.yaml: the provenance task is missing")
+else:
+    def gpu_ancestors(name, seen):
+        for dep in gpu_tasks.get(name, {}).get("dependsOn") or []:
+            if dep not in seen:
+                seen.add(dep)
+                gpu_ancestors(dep, seen)
+        return seen
+    before = gpu_ancestors("provenance", set())
+    if before != set(gpu_tasks) - {"provenance"}:
+        errors.append(f"stacktemplate-gpu-cluster.yaml: provenance must run after every task; it misses {sorted(set(gpu_tasks) - before - {'provenance'})}")
+    ref = gpu_tasks["provenance"]["app"]["templateRef"]["name"]
+    if ref != "fleet-observability-provenance":
+        errors.append(f"stacktemplate-gpu-cluster.yaml: provenance must always install fleet-observability-provenance, found {ref!r}")
+    commit = next((p for p in gpu_stack["parameters"] if p["variable"] == "sourceCommit"), {})
+    pattern = commit.get("validation") or ""
+    if not (re.fullmatch(pattern, "0" * 40) and re.fullmatch(pattern, "") and not re.fullmatch(pattern, "main") and not re.fullmatch(pattern, "abc1234")):
+        errors.append("stacktemplate-gpu-cluster.yaml: sourceCommit must accept only empty or a full 40-character SHA")
+
 # Write what the Helm render below needs: each App's manifests as a chart with its parameter
 # defaults as values, plus the value sets the Stacks actually pass.
 renders = []
@@ -529,6 +553,11 @@ for stack_name, path in (("host", "stacktemplate-host.yaml"), ("gpu", "stacktemp
             if "platformHost" in values:
                 values["platformHost"] = "https://platform.example.com"
             renders.append({"app": name, "task": f"{stack_name}/{task['name']}", "manifests": app["_text"], "values": values, "namespace": app["spec"]["defaultNamespace"]})
+# The provenance App once more with real values, so the annotations themselves are checked.
+if "fleet-observability-provenance" in apps:
+    renders.append({"app": "fleet-observability-provenance", "task": "gpu/provenance-declared",
+                    "manifests": apps["fleet-observability-provenance"]["_text"], "namespace": "monitoring",
+                    "values": {"sourceRepository": "https://github.com/loft-sh/vcluster-stacks", "sourceCommit": "0" * 40}})
 (work / "renders.json").write_text(json.dumps(renders))
 
 if errors:
@@ -603,6 +632,16 @@ if sys.argv[2] == "fleet-observability-health-checks":
             print(f"FAIL App {sys.argv[2]}: runner ConfigMap lacks {key}", file=sys.stderr); sys.exit(1)
         if key.endswith(".yaml"):
             yaml.safe_load(runner["data"][key].replace("__GPUS__", "1"))
+if sys.argv[2] == "fleet-observability-provenance":
+    keys = ("clustermax.vcluster.com/source-repository", "clustermax.vcluster.com/source-commit")
+    if [(d["kind"], d["metadata"]["name"]) for d in docs] != [("ConfigMap", "clustermax-stack-provenance")]:
+        print(f"FAIL App {sys.argv[2]}: must render only the clustermax-stack-provenance ConfigMap", file=sys.stderr); sys.exit(1)
+    annotations = docs[0]["metadata"].get("annotations") or {}
+    if sys.argv[3].endswith("-declared"):
+        if annotations.get(keys[1]) != "0" * 40 or annotations.get(keys[0]) != "https://github.com/loft-sh/vcluster-stacks":
+            print(f"FAIL App {sys.argv[2]}: declared values must land in the annotations, found {annotations}", file=sys.stderr); sys.exit(1)
+    elif set(annotations) - set(keys):
+        print(f"FAIL App {sys.argv[2]}: unexpected annotations {sorted(annotations)}", file=sys.stderr); sys.exit(1)
 if sys.argv[2] == "fleet-observability-dashboards":
     import json as _json
     for d in docs:

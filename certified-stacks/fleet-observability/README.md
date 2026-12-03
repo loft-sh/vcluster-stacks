@@ -54,6 +54,7 @@ The Argo CD tasks reference ArgoCDApplicationTemplates that Platform bundles: `f
 | `apps/04-gpu-rules.yaml` | App: the GPU PrometheusRule and the tenant copy of the ClusterMAX dashboard (generated part). |
 | `apps/05-health-checks.yaml` | App: the active health-check CronJobs, runner script and RBAC. |
 | `apps/06-dashboards.yaml` | App: the fleet copy of the ClusterMAX dashboard for the control plane Grafana (generated). |
+| `apps/07-provenance.yaml` | App: the `clustermax-stack-provenance` ConfigMap that records the Stack's source repository and commit. |
 | `dashboards/`, `render-dashboards.py` | The ClusterMAX dashboard source and the script that writes both copies. |
 | `example/stackinstance-*.yaml` | StackInstances for each Stack. |
 | `example/vcluster-template-gpu-private-nodes.yaml`, `example/nodeprofiles.yaml` | Not bundled. A provider-backed private GPU node pool template to copy and fill with your node provider. |
@@ -109,6 +110,7 @@ GPU variant only:
 | `ncclTests`, `gpuBurn`, `ibWriteBw`, `nvbandwidth` | `true`, `false`, `false`, `false` | Which checks run besides `dcgmi diag`. |
 | `cordonOnFailure` | `true` | Cordon and label a node that fails a check. Off records the result only. |
 | `ncclMinBusBandwidth` | `0` | The nccl check fails below this average bus bandwidth in GB/s; 0 disables it. |
+| `sourceRepository`, `sourceCommit` | empty | The repository URL and full commit SHA this Stack was published from. Set by the publishing process, not by hand (see Provenance). |
 
 Published output of the GPU variant: `gpucount`.
 
@@ -294,6 +296,16 @@ Results surface three ways: a node label `fleet-observability.vcluster.com/healt
 | Passive checks: XID 79, ECC, PCIe, thermals, stalled jobs | the PrometheusRule |
 
 Not covered by this Stack: pairwise `ib_write_bw` across nodes, TinyMeg2 and Megatron runs, dmesg and syslog shipping, fleet-level alerting, automatic cordon on passive GPU faults, and automated drain or replace. See Engineering handover.
+
+### Provenance
+
+The GPU Stack's last task writes a ConfigMap `clustermax-stack-provenance` in `monitoring` with two annotations, `clustermax.vcluster.com/source-repository` and `clustermax.vcluster.com/source-commit`, taken from the `sourceRepository` and `sourceCommit` parameters. It runs after every other task, so a declared commit means that revision has rolled out. The ClusterMAX monitoring audit reads only this ConfigMap to tie a report to a commit. When the parameters are empty it reports provenance as missing and labels the report a baseline, so a change cannot be verified.
+
+The process that publishes the Stack must set the two values from the commit it publishes, never a person: either it stamps them as the StackTemplate defaults when it builds the bundle, or it passes them on a GitOps-managed StackInstance from the commit Argo CD synced. Neither process sets them yet, so until one does the audit reports provenance as missing. `sourceCommit` accepts only a full 40-character SHA.
+
+```bash
+kubectl -n monitoring get configmap clustermax-stack-provenance -o jsonpath='{.metadata.annotations}'
+```
 
 ## Upgrade
 

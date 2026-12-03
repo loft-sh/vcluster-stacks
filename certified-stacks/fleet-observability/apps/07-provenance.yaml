@@ -1,0 +1,44 @@
+# Provenance marker: one ConfigMap in `monitoring` that records which source revision of this
+# Stack the cluster runs. The ClusterMAX monitoring audit reads it to tie a report to a commit
+# (its stack_revision tool reads the two annotations below and nothing else).
+#
+# The Stack writes it last, after every other task has finished, so a declared commit means
+# that revision has finished rolling out. The values come from the Stack's sourceRepository and
+# sourceCommit parameters, which the publishing process sets. Empty values leave the
+# annotations off; the audit then reports provenance as missing and does not guess.
+apiVersion: management.loft.sh/v1
+kind: App
+metadata:
+  name: fleet-observability-provenance
+  labels:
+    app.kubernetes.io/part-of: fleet-observability-stack
+  annotations:
+    vcluster.com/certified: "true"
+spec:
+  displayName: Fleet Observability - Provenance
+  description: Records the Stack's source repository and commit on a ConfigMap in the monitoring namespace.
+  defaultNamespace: monitoring
+  config:
+    manifests: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: clustermax-stack-provenance
+        labels:
+          app.kubernetes.io/part-of: fleet-observability-stack
+        annotations:
+          {{- with .Values.sourceRepository }}
+          clustermax.vcluster.com/source-repository: {{ . | quote }}
+          {{- end }}
+          {{- with .Values.sourceCommit }}
+          clustermax.vcluster.com/source-commit: {{ . | quote }}
+          {{- end }}
+      data:
+        stack: fleet-observability-gpu-cluster
+  parameters:
+    - variable: sourceRepository
+      label: Source Repository
+      type: string
+    - variable: sourceCommit
+      label: Source Commit
+      type: string

@@ -21,4 +21,8 @@ spec:
     # Tenant monitoring, weekly health checks and cordon on a failed check are on by default.
     # Send alerts somewhere:
     alertWebhookUrl: https://hooks.example.com/services/replace-me
+    # Provenance for the ClusterMAX audit. The publishing process fills these from the commit it
+    # deploys; leave them out when installing by hand.
+    # sourceRepository: https://github.com/loft-sh/vcluster-stacks
+    # sourceCommit: <full 40-character commit SHA>
   prunePolicy: Prune
