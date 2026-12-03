@@ -511,8 +511,11 @@ for path in example_files:
         elif doc.get("kind") != "NodeProfile":
             errors.append(f"{where}: unexpected kind {doc.get('kind')!r} in example/")
 
-# The provenance marker the ClusterMAX audit reads must be written after every other task, so a
-# declared commit means that revision has rolled out, and its commit must be a full SHA.
+# The provenance marker the ClusterMAX audit reads must be written after every other task except
+# collector, so a declared commit means that revision has rolled out, and its commit must be a
+# full SHA. collector is left out on purpose: it turns Healthy only once the host Stack's
+# connector and gateway exist, the audit reads nothing it delivers, and waiting on it would leave
+# provenance unwritten on any cluster that cannot reach a gateway.
 gpu_stack = load("stacktemplate-gpu-cluster.yaml")["spec"]
 gpu_tasks = {t["name"]: t for t in gpu_stack["tasks"]}
 if "provenance" not in gpu_tasks:
@@ -525,8 +528,9 @@ else:
                 gpu_ancestors(dep, seen)
         return seen
     before = gpu_ancestors("provenance", set())
-    if before != set(gpu_tasks) - {"provenance"}:
-        errors.append(f"stacktemplate-gpu-cluster.yaml: provenance must run after every task; it misses {sorted(set(gpu_tasks) - before - {'provenance'})}")
+    expected = set(gpu_tasks) - {"provenance", "collector"}
+    if before != expected:
+        errors.append(f"stacktemplate-gpu-cluster.yaml: provenance must run after every task except collector; it misses {sorted(expected - before)}, and must not wait on {sorted(before - expected)}")
     ref = gpu_tasks["provenance"]["app"]["templateRef"]["name"]
     if ref != "fleet-observability-provenance":
         errors.append(f"stacktemplate-gpu-cluster.yaml: provenance must always install fleet-observability-provenance, found {ref!r}")

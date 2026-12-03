@@ -2,8 +2,11 @@
 # Stack the cluster runs. The ClusterMAX monitoring audit reads it to tie a report to a commit
 # (its stack_revision tool reads the two annotations below and nothing else).
 #
-# The Stack writes it last, after every other task has finished, so a declared commit means
-# that revision has finished rolling out. The values come from the Stack's sourceRepository and
+# The Stack writes it last, after every other task except collector has finished, so a
+# declared commit means that revision has finished rolling out on the cluster. collector is
+# excluded because it turns Healthy only once the host Stack's connector and gateway exist, and
+# the audit reads nothing it delivers; waiting on it would leave provenance unwritten on any
+# cluster that cannot reach a gateway. The values come from the Stack's sourceRepository and
 # sourceCommit parameters, which the publishing process sets. Empty values leave the
 # annotations off; the audit then reports provenance as missing and does not guess.
 apiVersion: management.loft.sh/v1

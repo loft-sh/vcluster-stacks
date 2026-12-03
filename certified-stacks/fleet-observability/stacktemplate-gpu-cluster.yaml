@@ -28,7 +28,8 @@
 #   fleetagent    argoCDApplication: NVIDIA Fleet Intelligence Agent (gpud)
 #   gpurules      app: PrometheusRule with the GPU alerts and the ClusterMAX dashboard (or skip)
 #   healthchecks  app: the active health-check CronJobs (or skip)
-#   provenance    app: last; records sourceRepository and sourceCommit for the ClusterMAX audit
+#   provenance    app: last, after every task but collector; records sourceRepository and
+#                 sourceCommit for the ClusterMAX audit
 #
 # Timeouts: every App `timeout` stays below the Platform per-deploy cap of 30m, and each task
 # timeout exceeds its App timeout. Durations carry seconds (15m0s) because metav1.Duration
@@ -464,12 +465,15 @@ spec:
           cordonOnFailure: '{{ .Values.cordonOnFailure | toString }}'
           ncclMinBusBandwidth: '{{ .Values.ncclMinBusBandwidth }}'
           jobTimeoutMinutes: "45"
-    # Last: the provenance marker the ClusterMAX audit reads. Written after every other task, so
-    # a declared commit means that revision has rolled out. Always the real App: monitoring
-    # exists whether or not tenantMonitoring is on, because the skip App deploys there too.
+    # Last: the provenance marker the ClusterMAX audit reads. Written after every other task
+    # except collector, so a declared commit means that revision has rolled out on the cluster.
+    # collector is left out because it turns Healthy only once the host Stack's connector and
+    # gateway exist, and the audit reads nothing it delivers; waiting on it would leave
+    # provenance unwritten on any cluster that cannot reach a gateway. Always the real App:
+    # monitoring exists whether or not tenantMonitoring is on, because the skip App deploys
+    # there too.
     - name: provenance
       dependsOn:
-        - collector
         - fleetagent
         - gpurules
         - healthchecks
