@@ -36,7 +36,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]H100.*(SXM|HBM3).*\"}) * 989\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]H100.*NVL.*\"}) * 835\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]H100.*PCIe.*\"}) * 756\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]H200.*\"}) * 989\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]A100.*\"}) * 312\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]L40S.*\"}) * 362\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]L4\"}) * 121\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]A10\"}) * 125\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]GB200.*\"}) * 2500\n or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~\"NVIDIA[ -]B200.*\"}) * 2250",
+          "expr": "gpu:tflops",
           "legendFormat": "{{Hostname}} gpu{{gpu}}",
           "refId": "A",
           "datasource": {

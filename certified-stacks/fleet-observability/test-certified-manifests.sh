@@ -564,7 +564,8 @@ for chart in "$work"/chart-*/; do
     cat "$chart/stderr" >&2
     exit 1
   fi
-  python3 - "$chart/rendered.yaml" "$app" "$task" <<'RENDERED'
+  python3 - "$chart/rendered.yaml" "$app" "$task" "$root" <<'RENDERED'
+import importlib.util
 import sys
 import yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
@@ -588,6 +589,25 @@ if sys.argv[2] == "fleet-observability-gpu-rules":
                 print(f"FAIL rule {r['alert']}: unbalanced template in annotation {k}", file=sys.stderr); sys.exit(1)
     for key, body in dashboards[0]["data"].items():
         _json.loads(body)
+    # gpu:tflops is the series the ClusterMAX audit reads. It must be the expression the dashboard
+    # used inline, and the tenant dashboard's TFLOP/s panel must read the recorded series.
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("render", f"{sys.argv[4]}/render-dashboards.py")
+    render = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(render)
+    tenant = render.VARIANTS["tenant"]
+    records = [r for g in rules[0]["spec"]["groups"] for r in g["rules"] if r.get("record") == "gpu:tflops"]
+    if len(records) != 1 or records[0]["expr"] != render.tflops_expr(tenant):
+        print(f"FAIL App {sys.argv[2]}: needs one gpu:tflops recording rule equal to render-dashboards.py tflops_expr", file=sys.stderr)
+        sys.exit(1)
+    if not all(f"{l}" in render.tflops_expr(tenant) for l in ("Hostname", "gpu", "modelName")):
+        print(f"FAIL App {sys.argv[2]}: gpu:tflops must keep the Hostname, gpu and modelName labels", file=sys.stderr)
+        sys.exit(1)
+    body = _json.loads(next(iter(dashboards[0]["data"].values())))
+    panel = next(p for p in body["panels"] if p["title"].startswith("TFLOP/s"))
+    if [t["expr"] for t in panel["targets"]] != ["gpu:tflops"]:
+        print(f"FAIL App {sys.argv[2]}: the tenant TFLOP/s panel must read gpu:tflops", file=sys.stderr)
+        sys.exit(1)
 if sys.argv[2] == "fleet-observability-health-checks":
     cron = [d for d in docs if d.get("kind") == "CronJob"]
     if {c["metadata"]["name"] for c in cron} != {"gpu-healthcheck-weekly", "gpu-healthcheck-dcgm-diag", "gpu-healthcheck-nccl", "gpu-healthcheck-gpu-burn", "gpu-healthcheck-ib-write-bw", "gpu-healthcheck-nvbandwidth"}:
