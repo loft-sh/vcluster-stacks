@@ -1,0 +1,205 @@
+# Fleet Observability on the control plane cluster: metrics backend, observability connector,
+# Grafana and the GPU monitoring dashboard as one Stack, in dependency order.
+#
+# Every task except `connector` references an ArgoCDApplicationTemplate that vCluster Platform
+# bundles (fleet-observability-prometheus, fleet-observability-grafana). The Stack adds ordering,
+# a shared parameter set and the connector Secret that turns the backend into a fleet gateway.
+#
+# Install once per Platform, against the control plane cluster that runs Platform (`loft-cluster`)
+# in project `default`. The bundled Prometheus and Grafana templates create AppInstances in
+# `p-default` for `loft-cluster`, so other destinations do not work with them.
+#
+# The control plane cluster's own metrics are not collected by this Stack. Credential delivery
+# exists only for clusters with a vCluster control plane, and an Argo CD task cannot be made
+# optional. The README documents the manual cluster-collector install for the control plane cluster.
+#
+# Needs vCluster Platform 5.0 or later: the per-cluster Stack relies on the metrics-writer Secret
+# that Platform delivers through integrations.observability, which 4.x does not have.
+apiVersion: management.loft.sh/v1
+kind: StackTemplate
+metadata:
+  name: fleet-observability-host
+  labels:
+    app.kubernetes.io/part-of: fleet-observability-stack
+  annotations:
+    vcluster.com/certified: "true"
+spec:
+  displayName: Fleet Observability - Control Plane Cluster
+  description: >-
+    Metrics backend, observability connector and Grafana for Fleet Observability, installed once
+    on the control plane cluster that runs vCluster Platform.
+  parameters:
+    - variable: argoProject
+      label: Argo CD Project
+      description: >-
+        Argo CD project every task's Application belongs to. It must permit the Prometheus and
+        Grafana chart sources and the Platform namespace as a destination.
+      type: string
+      required: true
+      defaultValue: default
+      section: Argo CD
+    - variable: platformNamespace
+      label: Platform Namespace
+      description: >-
+        Namespace vCluster Platform is installed in. The backend, the connector Secret and Grafana
+        all deploy here: Grafana must share the namespace to mount the Platform certificate and
+        register its OIDC client.
+      type: string
+      required: true
+      defaultValue: vcluster-platform
+      section: Platform
+    - variable: platformHost
+      label: Platform Host
+      description: Externally reachable vCluster Platform URL, for example https://platform.example.com. Grafana signs users in against it.
+      type: string
+      required: true
+      validation: '^https?://[^/]+$'
+      section: Platform
+    - variable: connectorId
+      label: Connector ID
+      description: >-
+        Name of the observability connector Secret. Platform derives the gateway Deployment and
+        Service name from it (gateway-<id>). At most 51 lowercase characters, digits or hyphens.
+      type: string
+      required: true
+      defaultValue: fleet-observability
+      validation: '^[a-z0-9][a-z0-9-]{0,50}$'
+      section: Gateway
+    - variable: serviceType
+      label: Gateway Service Type
+      description: >-
+        LoadBalancer exposes the write gateway so clusters on private nodes and on other control
+        plane clusters can reach it. ClusterIP works only for shared-node clusters hosted on this
+        control plane cluster.
+      type: string
+      options:
+        - LoadBalancer
+        - ClusterIP
+      defaultValue: LoadBalancer
+      section: Gateway
+    - variable: serviceAnnotations
+      label: Gateway Service Annotations
+      description: Annotations for the LoadBalancer Service, as YAML key/value lines. Ignored for ClusterIP.
+      type: multiline
+      section: Gateway
+    - variable: metricsBackendTLSSecret
+      label: Backend mTLS Secret
+      description: >-
+        Existing Secret with ca.crt, tls.crt and tls.key shared by Prometheus and the gateway. Leave
+        empty to let the bundled cert-bootstrap App self-sign metrics-backend-mtls.
+      type: string
+      section: Backend
+    - variable: prometheusStorageSize
+      label: Prometheus Storage Size
+      type: string
+      required: true
+      defaultValue: 20Gi
+      section: Backend
+    - variable: grafanaAdminGroup
+      label: Grafana Admin Group
+      description: SSO group whose members get the Grafana Admin role. Everyone else is a Viewer.
+      type: string
+      section: Grafana
+    - variable: grafanaCertSecret
+      label: Grafana TLS Secret
+      description: Existing TLS Secret for Grafana. Leave empty to self-sign grafana-server-tls.
+      type: string
+      section: Grafana
+    - variable: fleetObservabilityDashboardUid
+      label: Fleet Dashboard UID
+      description: UID of the Grafana dashboard the Platform Fleet Observability page embeds.
+      type: string
+      required: true
+      defaultValue: vcluster-fleet-observability
+      section: Grafana
+  # Values later automation reads from the StackInstance outputs subresource.
+  publishedOutputs:
+    - name: connector
+      fromTask:
+        task: connector
+        output: connector
+    - name: gatewayservice
+      fromTask:
+        task: connector
+        output: gatewayservice
+    - name: grafanaurl
+      fromTask:
+        task: connector
+        output: grafanaurl
+  tasks:
+    # Prometheus as a pure OTLP sink. Platform's bundled template disables every scrape and
+    # Alertmanager; the write gateway is the only writer.
+    - name: backend
+      timeout: 20m0s
+      argoCDApplication:
+        templateRef:
+          name: fleet-observability-prometheus
+        parameters:
+          destinationNamespace: '{{ .Values.platformNamespace }}'
+          project: '{{ .Values.argoProject }}'
+          prometheusStorageSize: '{{ .Values.prometheusStorageSize }}'
+          metricsBackendTLSSecret: '{{ .Values.metricsBackendTLSSecret }}'
+    # The connector Secret. Platform reconciles the write gateway, the query proxy, the serving
+    # certificate and the Grafana datasources from it. A pre-install hook refuses when another
+    # Secret is already the fleet default. The name has no hyphen because it declares outputs.
+    - name: connector
+      dependsOn:
+        - backend
+      timeout: 10m0s
+      app:
+        templateRef:
+          name: fleet-observability-connector
+        parameters:
+          platformNamespace: '{{ .Values.platformNamespace }}'
+          platformHost: '{{ .Values.platformHost }}'
+          connectorId: '{{ .Values.connectorId }}'
+          serviceType: '{{ .Values.serviceType }}'
+          serviceAnnotations: '{{ .Values.serviceAnnotations }}'
+          metricsBackendCertSecretName: '{{ .Values.metricsBackendTLSSecret | default "metrics-backend-mtls" }}'
+          grafanaCertSecretName: '{{ .Values.grafanaCertSecret | default "grafana-server-tls" }}'
+          fleetObservabilityDashboardUid: '{{ .Values.fleetObservabilityDashboardUid }}'
+      outputs:
+        - name: connector
+          fromResource:
+            apiVersion: v1
+            kind: ConfigMap
+            namespace: vcluster-platform
+            name: '{{ .Values.connectorId }}-connector-info'
+            jsonPath: '{.data.connector}'
+        - name: gatewayservice
+          fromResource:
+            apiVersion: v1
+            kind: ConfigMap
+            namespace: vcluster-platform
+            name: '{{ .Values.connectorId }}-connector-info'
+            jsonPath: '{.data.gatewayService}'
+        - name: grafanaurl
+          fromResource:
+            apiVersion: v1
+            kind: ConfigMap
+            namespace: vcluster-platform
+            name: '{{ .Values.connectorId }}-connector-info'
+            jsonPath: '{.data.grafanaUrl}'
+    # The GPU monitoring dashboard, as a ConfigMap the bundled Grafana's sidecar provisions. An App
+    # task, so it works whether or not the control plane cluster is registered in Argo CD.
+    - name: dashboards
+      timeout: 10m0s
+      app:
+        templateRef:
+          name: fleet-observability-dashboards
+        parameters: {}
+    # Grafana after the connector so one install is deterministic. Its datasource sidecar
+    # reloads on its own, so the order is not a correctness requirement.
+    - name: grafana
+      dependsOn:
+        - connector
+      timeout: 15m0s
+      argoCDApplication:
+        templateRef:
+          name: fleet-observability-grafana
+        parameters:
+          destinationNamespace: '{{ .Values.platformNamespace }}'
+          project: '{{ .Values.argoProject }}'
+          platformHost: '{{ .Values.platformHost }}'
+          grafanaAdminGroup: '{{ .Values.grafanaAdminGroup }}'
+          grafanaCertSecret: '{{ .Values.grafanaCertSecret }}'

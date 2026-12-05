@@ -1,0 +1,182 @@
+# GPU alert rules and the GPU monitoring dashboard for the tenant's kube-prometheus-stack.
+#
+# The PrometheusRule is picked up by the Prometheus that apps/03-kube-prometheus-stack.yaml
+# installs (it selects every rule in the cluster). Alerts route through its Alertmanager, to the
+# webhook the Stack's alertWebhookUrl names. The rules are passive health checks:
+# XID errors and GPUs falling off the bus (XID 79), ECC volatile errors, PCIe
+# replays, temperatures, row-remap failure, the exporter itself, failed active health checks,
+# and GPU nodes that are NotReady or cordoned. GpuPossiblyStalled is a
+# heuristic (high utilization with an idle tensor pipe) and says so in its description.
+#
+# The dashboard ConfigMap between the GENERATED markers is written by render-dashboards.py from
+# the same source as the fleet copy in apps/06-dashboards.yaml. So is the recording rule
+# gpu:tflops (estimated TFLOP/s per GPU), from the expression the dashboard panel used inline; the
+# tenant panel now reads it. Do not edit either by hand.
+#
+# Alert annotations use Prometheus template syntax ({{ $labels.x }}), which must not be seen by
+# Helm, so every such brace is emitted through {{ "{{" }}.
+apiVersion: management.loft.sh/v1
+kind: App
+metadata:
+  name: fleet-observability-gpu-rules
+  labels:
+    app.kubernetes.io/part-of: fleet-observability-stack
+  annotations:
+    vcluster.com/certified: "true"
+spec:
+  displayName: Fleet Observability - GPU Alert Rules and GPU Monitoring Dashboard
+  description: PrometheusRule with the GPU alert set for the tenant Prometheus, and the GPU monitoring dashboard for the tenant Grafana.
+  defaultNamespace: monitoring
+  parameters:
+    - variable: gpuTemperatureLimit
+      label: GPU temperature alert (C)
+      type: string
+      defaultValue: "85"
+    - variable: memoryTemperatureLimit
+      label: GPU memory temperature alert (C)
+      type: string
+      defaultValue: "95"
+  config:
+    manifests: |-
+      {{- $L := "{{" }}
+      {{- $R := "}}" }}
+      apiVersion: monitoring.coreos.com/v1
+      kind: PrometheusRule
+      metadata:
+        name: fleet-observability-gpu
+        namespace: {{ .Release.Namespace }}
+        labels:
+          app.kubernetes.io/part-of: fleet-observability-stack
+      spec:
+        groups:
+          - name: fleet-observability-gpu
+            rules:
+              - alert: GpuXidError
+                expr: DCGM_FI_DEV_XID_ERRORS > 0
+                for: 1m
+                labels:
+                  severity: warning
+                annotations:
+                  summary: "XID {{ $L }} $value {{ $R }} on GPU {{ $L }} $labels.gpu {{ $R }} of {{ $L }} $labels.Hostname {{ $R }}"
+                  description: "dcgm-exporter reports a non-zero last XID error. Check dmesg on the node; XID 79 (GPU fell off the bus), 48 and 63/64 (ECC) need the node drained."
+              - alert: GpuFellOffBus
+                expr: DCGM_FI_DEV_XID_ERRORS == 79
+                for: 0m
+                labels:
+                  severity: critical
+                annotations:
+                  summary: "GPU {{ $L }} $labels.gpu {{ $R }} on {{ $L }} $labels.Hostname {{ $R }} fell off the bus (XID 79)"
+                  description: "Drain the node and replace or reseat the GPU."
+              - alert: GpuEccDoubleBitVolatile
+                expr: increase(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL[1h]) > 0
+                for: 0m
+                labels:
+                  severity: critical
+                annotations:
+                  summary: "Uncorrectable ECC errors on GPU {{ $L }} $labels.gpu {{ $R }} of {{ $L }} $labels.Hostname {{ $R }}"
+                  description: "{{ $L }} $value {{ $R }} double-bit volatile ECC errors in the last hour. Drain the node and run dcgmi diag -r 3."
+              - alert: GpuEccSingleBitRate
+                expr: increase(DCGM_FI_DEV_ECC_SBE_VOL_TOTAL[6h]) > 100
+                for: 0m
+                labels:
+                  severity: warning
+                annotations:
+                  summary: "High correctable ECC rate on GPU {{ $L }} $labels.gpu {{ $R }} of {{ $L }} $labels.Hostname {{ $R }}"
+                  description: "{{ $L }} $value {{ $R }} single-bit volatile ECC errors in six hours. Watch for row remaps and schedule diagnostics."
+              - alert: GpuPcieReplays
+                expr: increase(DCGM_FI_DEV_PCIE_REPLAY_COUNTER[10m]) > 10
+                for: 0m
+                labels:
+                  severity: warning
+                annotations:
+                  summary: "PCIe replays on GPU {{ $L }} $labels.gpu {{ $R }} of {{ $L }} $labels.Hostname {{ $R }}"
+                  description: "{{ $L }} $value {{ $R }} PCIe retries in ten minutes. Check the PCIe AER log and the slot."
+              - alert: GpuTemperatureHigh
+                expr: DCGM_FI_DEV_GPU_TEMP > {{ .Values.gpuTemperatureLimit | default "85" }}
+                for: 10m
+                labels:
+                  severity: warning
+                annotations:
+                  summary: "GPU {{ $L }} $labels.gpu {{ $R }} on {{ $L }} $labels.Hostname {{ $R }} at {{ $L }} $value {{ $R }} C"
+                  description: "Above the configured limit for ten minutes. Expect clock throttling; check cooling."
+              - alert: GpuMemoryTemperatureHigh
+                expr: DCGM_FI_DEV_MEMORY_TEMP > {{ .Values.memoryTemperatureLimit | default "95" }}
+                for: 10m
+                labels:
+                  severity: warning
+                annotations:
+                  summary: "GPU {{ $L }} $labels.gpu {{ $R }} memory on {{ $L }} $labels.Hostname {{ $R }} at {{ $L }} $value {{ $R }} C"
+              - alert: GpuRowRemapFailure
+                expr: DCGM_FI_DEV_ROW_REMAP_FAILURE == 1
+                for: 0m
+                labels:
+                  severity: critical
+                annotations:
+                  summary: "Row remapping failed on GPU {{ $L }} $labels.gpu {{ $R }} of {{ $L }} $labels.Hostname {{ $R }}"
+                  description: "The GPU can no longer retire bad memory rows. Replace it."
+              - alert: GpuExporterDown
+                expr: up{job=~".*dcgm-exporter.*"} == 0
+                for: 5m
+                labels:
+                  severity: warning
+                annotations:
+                  summary: "dcgm-exporter on {{ $L }} $labels.instance {{ $R }} is down"
+                  description: "No GPU metrics from this node for five minutes."
+              - alert: GpuHealthCheckFailed
+                expr: max by (job_name) (kube_job_status_failed{job_name=~"gpu-healthcheck-.*"}) > 0
+                for: 0m
+                labels:
+                  severity: critical
+                annotations:
+                  summary: "Active GPU health check {{ $L }} $labels.job_name {{ $R }} failed"
+                  description: "See the gpu-healthcheck-* ConfigMaps in the monitoring namespace for the node and the output."
+              - alert: GpuNodeNotReady
+                expr: kube_node_status_condition{condition="Ready", status="true"} == 0 and on (node) kube_node_status_capacity{resource="nvidia_com_gpu"} > 0
+                for: 5m
+                labels:
+                  severity: critical
+                annotations:
+                  summary: "GPU node {{ $L }} $labels.node {{ $R }} is NotReady"
+              - alert: GpuNodeCordoned
+                expr: kube_node_spec_unschedulable == 1 and on (node) kube_node_status_capacity{resource="nvidia_com_gpu"} > 0
+                for: 30m
+                labels:
+                  severity: info
+                annotations:
+                  summary: "GPU node {{ $L }} $labels.node {{ $R }} has been cordoned for 30 minutes"
+              - alert: GpuPossiblyStalled
+                expr: DCGM_FI_DEV_GPU_UTIL > 90 and DCGM_FI_PROF_PIPE_TENSOR_ACTIVE < 0.01 and DCGM_FI_PROF_SM_ACTIVE < 0.05
+                for: 15m
+                labels:
+                  severity: info
+                annotations:
+                  summary: "GPU {{ $L }} $labels.gpu {{ $R }} on {{ $L }} $labels.Hostname {{ $R }} looks stalled"
+                  description: "Heuristic: utilization is high while the SMs and tensor pipe are idle for 15 minutes, the usual sign of a stalled NCCL job. Verify with nvidia-smi before acting."
+              # BEGIN GENERATED RECORDING RULES (render-dashboards.py)
+              - record: gpu:tflops
+                expr: |-
+                  sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~"NVIDIA[ -]H100.*(SXM|HBM3).*"}) * 989
+                   or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~"NVIDIA[ -]H100.*NVL.*"}) * 835
+                   or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~"NVIDIA[ -]H100.*PCIe.*"}) * 756
+                   or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~"NVIDIA[ -]H200.*"}) * 989
+                   or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~"NVIDIA[ -]A100.*"}) * 312
+                   or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~"NVIDIA[ -]L40S.*"}) * 362
+                   or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~"NVIDIA[ -]L4"}) * 121
+                   or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~"NVIDIA[ -]A10"}) * 125
+                   or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~"NVIDIA[ -]GB200.*"}) * 2500
+                   or sum by (Hostname, gpu, modelName) (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{modelName=~"NVIDIA[ -]B200.*"}) * 2250
+              # END GENERATED RECORDING RULES
+      # BEGIN GENERATED DASHBOARD (render-dashboards.py)
+      ---
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: fleet-observability-dashboard-gpu
+        namespace: {{ .Release.Namespace }}
+        labels:
+          grafana_dashboard: "1"
+          app.kubernetes.io/part-of: fleet-observability-stack
+      data:
+        gpu-monitoring.json: |-
+          {"uid":"vcluster-gpu-monitoring-tenant","title":"GPU Monitoring","tags":["fleet-observability","gpu"],"editable":true,"timezone":"browser","schemaVersion":39,"refresh":"1m","time":{"from":"now-6h","to":"now"},"templating":{"list":[{"name":"datasource","type":"datasource","query":"prometheus","label":"Datasource","hide":0}]},"panels":[{"type":"timeseries","title":"TFLOP/s estimate per GPU","description":"DCGM_FI_PROF_PIPE_TENSOR_ACTIVE multiplied by the GPU model's peak dense FP16/BF16 tensor TFLOPS (H100 SXM 989, H100 PCIe 756, H200 989, A100 312, L40S 362, L4 121, A10 125, B200 2250, GB200 2500). Rough; not MFU.","fieldConfig":{"defaults":{"unit":"none"}},"targets":[{"expr":"gpu:tflops","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":1,"gridPos":{"x":0,"y":0,"w":24,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"stat","title":"GPUs with no TFLOPS reference","description":"GPU models missing from the peak table. Add them to render-dashboards.py.","targets":[{"expr":"count by (Hostname, gpu, modelName) (DCGM_FI_DEV_GPU_TEMP{modelName!~\"NVIDIA[ -]H100.*(SXM|HBM3).*|NVIDIA[ -]H100.*NVL.*|NVIDIA[ -]H100.*PCIe.*|NVIDIA[ -]H200.*|NVIDIA[ -]A100.*|NVIDIA[ -]L40S.*|NVIDIA[ -]L4|NVIDIA[ -]A10|NVIDIA[ -]GB200.*|NVIDIA[ -]B200.*\"})","legendFormat":"\u007b\u007bmodelName}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"options":{"reduceOptions":{"calcs":["lastNotNull"]}},"id":2,"gridPos":{"x":0,"y":8,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"timeseries","title":"SM active (DCGM_FI_PROF_SM_ACTIVE)","description":"","fieldConfig":{"defaults":{"unit":"percentunit"}},"targets":[{"expr":"DCGM_FI_PROF_SM_ACTIVE","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":3,"gridPos":{"x":12,"y":8,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"timeseries","title":"SM occupancy (DCGM_FI_PROF_SM_OCCUPANCY)","description":"","fieldConfig":{"defaults":{"unit":"percentunit"}},"targets":[{"expr":"DCGM_FI_PROF_SM_OCCUPANCY","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":4,"gridPos":{"x":0,"y":16,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"timeseries","title":"Tensor pipe active (DCGM_FI_PROF_PIPE_TENSOR_ACTIVE)","description":"","fieldConfig":{"defaults":{"unit":"percentunit"}},"targets":[{"expr":"DCGM_FI_PROF_PIPE_TENSOR_ACTIVE","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":5,"gridPos":{"x":12,"y":16,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"timeseries","title":"GPU utilization","description":"","fieldConfig":{"defaults":{"unit":"percent"}},"targets":[{"expr":"DCGM_FI_DEV_GPU_UTIL","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":6,"gridPos":{"x":0,"y":24,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"timeseries","title":"ECC single-bit volatile errors (1h)","description":"","fieldConfig":{"defaults":{"unit":"none"}},"targets":[{"expr":"increase(DCGM_FI_DEV_ECC_SBE_VOL_TOTAL[1h])","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":7,"gridPos":{"x":12,"y":24,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"timeseries","title":"ECC double-bit volatile errors (1h)","description":"","fieldConfig":{"defaults":{"unit":"none"}},"targets":[{"expr":"increase(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL[1h])","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":8,"gridPos":{"x":0,"y":32,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"timeseries","title":"PCIe replays per 10m","description":"","fieldConfig":{"defaults":{"unit":"none"}},"targets":[{"expr":"increase(DCGM_FI_DEV_PCIE_REPLAY_COUNTER[10m])","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":9,"gridPos":{"x":12,"y":32,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"timeseries","title":"Last XID error","description":"79 means the GPU fell off the bus.","fieldConfig":{"defaults":{"unit":"none"}},"targets":[{"expr":"DCGM_FI_DEV_XID_ERRORS","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":10,"gridPos":{"x":0,"y":40,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"timeseries","title":"NVLink RX bytes/s","description":"","fieldConfig":{"defaults":{"unit":"Bps"}},"targets":[{"expr":"DCGM_FI_PROF_NVLINK_RX_BYTES","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":11,"gridPos":{"x":12,"y":40,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"timeseries","title":"NVLink TX bytes/s","description":"","fieldConfig":{"defaults":{"unit":"Bps"}},"targets":[{"expr":"DCGM_FI_PROF_NVLINK_TX_BYTES","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":12,"gridPos":{"x":0,"y":48,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"timeseries","title":"PCIe RX bytes/s","description":"","fieldConfig":{"defaults":{"unit":"Bps"}},"targets":[{"expr":"DCGM_FI_PROF_PCIE_RX_BYTES","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":13,"gridPos":{"x":12,"y":48,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"timeseries","title":"PCIe TX bytes/s","description":"","fieldConfig":{"defaults":{"unit":"Bps"}},"targets":[{"expr":"DCGM_FI_PROF_PCIE_TX_BYTES","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":14,"gridPos":{"x":0,"y":56,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"timeseries","title":"GPU temperature","description":"","fieldConfig":{"defaults":{"unit":"celsius"}},"targets":[{"expr":"DCGM_FI_DEV_GPU_TEMP","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":15,"gridPos":{"x":12,"y":56,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"timeseries","title":"GPU memory temperature","description":"","fieldConfig":{"defaults":{"unit":"celsius"}},"targets":[{"expr":"DCGM_FI_DEV_MEMORY_TEMP","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":16,"gridPos":{"x":0,"y":64,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"timeseries","title":"Power draw","description":"","fieldConfig":{"defaults":{"unit":"watt"}},"targets":[{"expr":"DCGM_FI_DEV_POWER_USAGE","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":17,"gridPos":{"x":12,"y":64,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"timeseries","title":"Framebuffer used","description":"","fieldConfig":{"defaults":{"unit":"mbytes"}},"targets":[{"expr":"DCGM_FI_DEV_FB_USED","legendFormat":"\u007b\u007bHostname}} gpu\u007b\u007bgpu}}","refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":18,"gridPos":{"x":0,"y":72,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"table","title":"Active health checks: failed runs","description":"Jobs named gpu-healthcheck-* with a failed pod. Details are in the gpu-healthcheck-* ConfigMaps of the monitoring namespace.","targets":[{"expr":"max by (job_name) (kube_job_status_failed{job_name=~\"gpu-healthcheck-.*\"})","format":"table","instant":true,"refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":19,"gridPos":{"x":0,"y":80,"w":24,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"table","title":"Active health checks: successful runs","targets":[{"expr":"max by (job_name) (kube_job_status_succeeded{job_name=~\"gpu-healthcheck-.*\"})","format":"table","instant":true,"refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":20,"gridPos":{"x":0,"y":88,"w":24,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}},{"type":"table","title":"GPU nodes NotReady","targets":[{"expr":"max by (node) (kube_node_status_condition{condition=\"Ready\", status=\"true\"} == 0 and on (node) kube_node_status_capacity{resource=\"nvidia_com_gpu\"} > 0)","format":"table","instant":true,"refId":"A","datasource":{"type":"prometheus","uid":"${datasource}"}}],"id":21,"gridPos":{"x":0,"y":96,"w":24,"h":8},"datasource":{"type":"prometheus","uid":"${datasource}"}}],"description":"GPU utilization, error and health fields from dcgm-exporter and the active health-check Jobs. Shipped by the Fleet Observability certified Stack."}
+      # END GENERATED DASHBOARD

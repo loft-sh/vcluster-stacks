@@ -1,0 +1,26 @@
+# Installs the collector, the GPU exporters, tenant monitoring and the weekly health checks into
+# an existing cluster with GPU nodes.
+apiVersion: management.loft.sh/v1
+kind: StackInstance
+metadata:
+  name: my-gpu-cluster-observability
+  namespace: p-default
+spec:
+  displayName: Fleet Observability (GPU)
+  owner:
+    user: admin
+  templateRef:
+    name: fleet-observability-gpu-cluster
+  destination:
+    virtualCluster:
+      name: my-gpu-cluster
+  parameters:
+    argoProject: default
+    minGPUs: "1"
+    driverPreinstalled: "false"
+    # Tenant monitoring, weekly health checks and cordon on a failed check are on by default.
+    # To send alerts somewhere, set a receiver and its credential in the Platform UI rather than
+    # in a file kept in Git, for example:
+    #   alertReceiver: slack
+    #   alertWebhookUrl: <Slack incoming webhook URL>
+  prunePolicy: Prune

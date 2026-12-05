@@ -1,0 +1,169 @@
+# Tenant-level monitoring: kube-prometheus-stack in the cluster's `monitoring` namespace, where
+# `helm list -n monitoring` and `kubectl get pods -n monitoring` find it. Prometheus with Alertmanager, node-exporter, kube-state-metrics and a Grafana
+# whose signed-in users are Editors, so tenants can add dashboards and alert rules.
+#
+# Prometheus selects every ServiceMonitor, PodMonitor and PrometheusRule in the cluster, so the
+# GPU Operator's dcgm-exporter ServiceMonitor and the Stack's GPU rules (apps/04-gpu-rules.yaml)
+# are picked up without labels.
+#
+# Platform bundles an App of the same chart, but at version 41.9.0 (2022); this App carries a
+# current pin. No fullnameOverride: the certified Run:ai Stack installs its own
+# kube-prometheus-stack into `monitoring` under a fixed name, and a cluster running both would
+# collide on CRDs and operator anyway (see the README).
+#
+# Alert delivery: one receiver, chosen by alertReceiver. webhook renders webhook_configs, which
+# post Alertmanager's own JSON payload, so it suits endpoints built for it (an Alertmanager
+# webhook adapter, Opsgenie's or Squadcast's Alertmanager integration), not a raw Slack or
+# PagerDuty URL. slack renders slack_configs for a Slack incoming webhook; pagerduty renders
+# pagerduty_configs with an Events API v2 routing key. With no URL or key set, every alert goes
+# to the null receiver and stays visible in Alertmanager and Grafana only.
+#
+# Stack-driven AppInstances do not apply parameter defaults, so every value is guarded.
+apiVersion: management.loft.sh/v1
+kind: App
+metadata:
+  name: fleet-observability-kube-prometheus-stack
+  labels:
+    app.kubernetes.io/part-of: fleet-observability-stack
+  annotations:
+    vcluster.com/certified: "true"
+spec:
+  displayName: Fleet Observability - Tenant Monitoring (kube-prometheus-stack)
+  description: Prometheus, Alertmanager, Grafana, node-exporter and kube-state-metrics in the monitoring namespace, selecting every ServiceMonitor, PodMonitor and PrometheusRule.
+  defaultNamespace: monitoring
+  wait: true
+  timeout: 15m
+  parameters:
+    - variable: alertReceiver
+      label: Alert receiver type
+      description: webhook posts Alertmanager's JSON payload to alertWebhookUrl; slack posts to a Slack incoming webhook at alertWebhookUrl; pagerduty sends Events API v2 events with alertPagerDutyRoutingKey.
+      type: string
+      options:
+        - webhook
+        - slack
+        - pagerduty
+      defaultValue: webhook
+    - variable: alertWebhookUrl
+      label: Alert webhook URL
+      description: For the webhook and slack receivers. Empty keeps a null receiver; alerts are still visible in Alertmanager and Grafana.
+      type: password
+    - variable: alertPagerDutyRoutingKey
+      label: PagerDuty routing key
+      description: Integration key of a PagerDuty Events API v2 integration, for the pagerduty receiver.
+      type: password
+    - variable: grafanaAdminPassword
+      label: Grafana admin password
+      description: Password of the tenant Grafana's admin user. Empty lets the chart generate one; read it from the release's grafana Secret (key admin-password).
+      type: password
+    - variable: retention
+      label: Prometheus retention
+      type: string
+      defaultValue: 10d
+  config:
+    chart:
+      name: kube-prometheus-stack
+      repoURL: https://prometheus-community.github.io/helm-charts
+      # renovate: datasource=helm depName=kube-prometheus-stack registryUrl=https://prometheus-community.github.io/helm-charts
+      version: 92.17.0
+    values: |
+      {{- $receiver := .Values.alertReceiver | default "webhook" }}
+      {{- $url := .Values.alertWebhookUrl | default "" }}
+      {{- $key := .Values.alertPagerDutyRoutingKey | default "" }}
+      {{- $deliver := or (and (eq $receiver "pagerduty") $key) (and (ne $receiver "pagerduty") $url) }}
+      crds:
+        enabled: true
+      defaultRules:
+        create: true
+      alertmanager:
+        enabled: true
+        alertmanagerSpec:
+          retention: 120h
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}
+        config:
+          global:
+            resolve_timeout: 5m
+          route:
+            group_by: ["alertname", "namespace", "Hostname", "gpu"]
+            group_wait: 30s
+            group_interval: 5m
+            repeat_interval: 4h
+            receiver: {{ if $deliver }}fleet-observability-{{ $receiver }}{{ else }}"null"{{ end }}
+            routes:
+              - receiver: "null"
+                matchers:
+                  - alertname = "Watchdog"
+          receivers:
+            - name: "null"
+      {{- if $deliver }}
+            - name: fleet-observability-{{ $receiver }}
+        {{- if eq $receiver "slack" }}
+              slack_configs:
+                - api_url: {{ $url | quote }}
+                  send_resolved: true
+        {{- else if eq $receiver "pagerduty" }}
+              pagerduty_configs:
+                - routing_key: {{ $key | quote }}
+                  send_resolved: true
+        {{- else }}
+              webhook_configs:
+                - url: {{ $url | quote }}
+                  send_resolved: true
+        {{- end }}
+      {{- end }}
+      grafana:
+        enabled: true
+        {{- if .Values.grafanaAdminPassword }}
+        adminPassword: {{ .Values.grafanaAdminPassword | quote }}
+        {{- end }}
+        defaultDashboardsEnabled: true
+        defaultDashboardsEditable: true
+        grafana.ini:
+          users:
+            # Every signed-in user may edit dashboards and alert rules.
+            auto_assign_org_role: Editor
+          analytics:
+            check_for_updates: false
+        sidecar:
+          dashboards:
+            enabled: true
+            label: grafana_dashboard
+            searchNamespace: ALL
+          datasources:
+            enabled: true
+        resources:
+          requests: {cpu: 50m, memory: 128Mi}
+          limits: {memory: 512Mi}
+      nodeExporter:
+        enabled: true
+      kubeStateMetrics:
+        enabled: true
+      # The cluster's scheduler, controller manager and etcd run in the vCluster control plane,
+      # outside this cluster, and kube-proxy serves metrics on localhost only. Their scrape targets
+      # would always be down, and their default alerts (KubeSchedulerDown and the like) would
+      # always fire. Turning them off drops the Services, ServiceMonitors and rules together.
+      kubeScheduler:
+        enabled: false
+      kubeControllerManager:
+        enabled: false
+      kubeEtcd:
+        enabled: false
+      kubeProxy:
+        enabled: false
+      prometheusOperator:
+        resources:
+          requests: {cpu: 50m, memory: 128Mi}
+          limits: {memory: 512Mi}
+      prometheus:
+        prometheusSpec:
+          retention: {{ .Values.retention | default "10d" | quote }}
+          # Select everything in the cluster, not only objects carrying this release's label.
+          serviceMonitorSelectorNilUsesHelmValues: false
+          podMonitorSelectorNilUsesHelmValues: false
+          ruleSelectorNilUsesHelmValues: false
+          probeSelectorNilUsesHelmValues: false
+          scrapeConfigSelectorNilUsesHelmValues: false
+          resources:
+            requests: {cpu: 100m, memory: 512Mi}
+            limits: {memory: 2Gi}

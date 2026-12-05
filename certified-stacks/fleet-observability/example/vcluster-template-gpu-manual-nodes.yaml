@@ -1,0 +1,86 @@
+# Example, not bundled: a private-nodes cluster whose GPU machines are joined by hand or by a
+# machine layer outside Platform, reporting to Fleet Observability from first boot, with the GPU
+# exporters installed by the fleet-observability-gpu-cluster Stack once a GPU is schedulable.
+#
+# The cluster starts with no nodes. Join a GPU node after creation; the Stack's gate waits for
+# the GPU, then the GPU Operator rolls out and the Fleet Intelligence Agent follows. Verified: Stack Healthy about two minutes after a node with two GPUs joined.
+#
+# The Stack owns the GPU Operator. A provisioning script that installs the operator on the node
+# will fail on these clusters (CRD conflict); keep the node join, drop the operator install.
+#
+# driverPreinstalled is the one Stack default this example overrides, because machine images with
+# the NVIDIA driver are the common case for hand-joined nodes. Every other Stack value follows the
+# Stack's defaults. The connector must be exposed with a LoadBalancer.
+apiVersion: management.loft.sh/v1
+kind: VirtualClusterTemplate
+metadata:
+  name: fleet-observability-gpu-manual-nodes
+  labels:
+    app.kubernetes.io/part-of: fleet-observability-stack
+spec:
+  displayName: Fleet Observability - GPU (join nodes by hand)
+  description: Private-nodes cluster with Fleet Observability and the GPU exporters installed by a Stack. Join your GPU nodes after creation.
+  owner:
+    user: admin
+  parameters:
+    - variable: connector
+      label: Observability Connector
+      description: Connector ID the fleet-observability-host Stack created.
+      type: string
+      required: true
+      defaultValue: fleet-observability
+      section: Observability
+    - variable: argoConnector
+      label: Argo CD Connector
+      description: Existing Platform Argo CD connector name.
+      type: string
+      required: true
+      section: Argo CD
+  template:
+    instanceTemplate:
+      metadata:
+        labels:
+          loft.sh/stacks-sync: "true"
+    helmRelease:
+      chart:
+        name: vcluster
+        repo: https://charts.loft.sh
+        # integrations.observability needs 0.38 or later.
+        # renovate: datasource=github-releases depName=loft-sh/vcluster extractVersion=^v(?<version>.+)$
+        version: "0.38.0-alpha.7"
+      values: |-
+        privateNodes:
+          enabled: true
+          vpn:
+            enabled: true
+
+        controlPlane:
+          backingStore:
+            etcd:
+              embedded:
+                enabled: true
+
+        integrations:
+          observability:
+            enabled: true
+            connector: {{ .Values.connector | quote }}
+          argoCD:
+            enabled: true
+            connector: {{ .Values.argoConnector | quote }}
+
+        deploy:
+          metricsServer:
+            enabled: true
+          cni:
+            flannel:
+              enabled: true
+          stacks:
+            - name: observability
+              displayName: Fleet Observability (GPU)
+              templateRef:
+                name: fleet-observability-gpu-cluster
+              prunePolicy: Prune
+              # Only values that differ from the Stack's defaults. Each one is pinned on the
+              # cluster's StackInstance and stops following the Stack default.
+              parameters:
+                driverPreinstalled: "true"

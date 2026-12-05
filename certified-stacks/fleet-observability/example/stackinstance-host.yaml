@@ -1,0 +1,23 @@
+# Installs the control plane cluster side of Fleet Observability once. Set platformHost before
+# applying. The destination must be the control plane cluster that runs vCluster Platform.
+apiVersion: management.loft.sh/v1
+kind: StackInstance
+metadata:
+  name: fleet-observability
+  namespace: p-default
+spec:
+  displayName: Fleet Observability
+  owner:
+    user: admin
+  templateRef:
+    name: fleet-observability-host
+  destination:
+    cluster:
+      name: loft-cluster
+  parameters:
+    platformHost: https://platform.example.com
+    serviceType: LoadBalancer
+  defaults:
+    taskTimeout: 20m
+  # Retain: the Prometheus volume holds the fleet's metrics.
+  prunePolicy: Retain
