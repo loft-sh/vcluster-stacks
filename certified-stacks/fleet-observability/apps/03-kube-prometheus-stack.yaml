@@ -139,6 +139,18 @@ spec:
         enabled: true
       kubeStateMetrics:
         enabled: true
+      # The cluster's scheduler, controller manager and etcd run in the vCluster control plane,
+      # outside this cluster, and kube-proxy serves metrics on localhost only. Their scrape targets
+      # would always be down, and their default alerts (KubeSchedulerDown and the like) would
+      # always fire. Turning them off drops the Services, ServiceMonitors and rules together.
+      kubeScheduler:
+        enabled: false
+      kubeControllerManager:
+        enabled: false
+      kubeEtcd:
+        enabled: false
+      kubeProxy:
+        enabled: false
       prometheusOperator:
         resources:
           requests: {cpu: 50m, memory: 128Mi}

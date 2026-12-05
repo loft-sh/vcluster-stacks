@@ -753,6 +753,15 @@ for name, (values, route, block) in receivers.items():
         failed.append(f"alerts {name}: receiver {route} must hold only {key}, found {sorted(by_name[route])}")
 print("ok Alertmanager renders the null, webhook, slack and pagerduty receivers")
 
+# Control plane components a cluster cannot scrape: kube-prometheus-stack gates each one's
+# Service, ServiceMonitor and default rules (KubeSchedulerDown and the like) on its enabled flag.
+docs = render("control-plane", values_text, {})
+if docs:
+    on = [c for c in ("kubeScheduler", "kubeControllerManager", "kubeEtcd", "kubeProxy") if (docs[0].get(c) or {}).get("enabled") is not False]
+    if on:
+        failed.append(f"control plane: {on} must be disabled, or their targets stay down and their alerts always fire")
+print("ok kube-prometheus-stack skips the control plane components a cluster cannot scrape")
+
 # Profiling for all users: the App's ConfigMap and the inline GPU Operator values agree.
 driver = app("apps/07-gpu-driver-config.yaml")["config"]["manifests"]
 gpu_task = next(t for t in yaml.safe_load((root / "stacktemplate-gpu-cluster.yaml").read_text())["spec"]["tasks"] if t["name"] == "gpuoperator")
