@@ -41,7 +41,7 @@ PARAM_TYPES = {"string", "multiline", "boolean", "number", "password"}
 SKIP_PREFIX = "fleet-observability-skip-"
 # The inline GPU Operator task is a copy of this bundled template with extra DCGM fields.
 BUNDLED_GPU_OPERATOR = "pkg/defaults/argocdtemplates/gpu/nvidia-gpu-operator.yaml"
-REQUIRED_DCGM_FIELDS = {"DCGM_FI_PROF_SM_ACTIVE", "DCGM_FI_PROF_SM_OCCUPANCY", "DCGM_FI_DEV_ECC_SBE_VOL_TOTAL", "DCGM_FI_DEV_ECC_DBE_VOL_TOTAL", "DCGM_FI_PROF_NVLINK_RX_BYTES", "DCGM_FI_PROF_NVLINK_TX_BYTES"}
+REQUIRED_DCGM_FIELDS = {"DCGM_FI_PROF_SM_ACTIVE", "DCGM_FI_PROF_SM_OCCUPANCY", "DCGM_FI_DEV_ECC_SBE_VOL_TOTAL", "DCGM_FI_DEV_ECC_DBE_VOL_TOTAL", "DCGM_FI_PROF_NVLINK_RX_BYTES", "DCGM_FI_PROF_NVLINK_TX_BYTES", "DCGM_FI_DEV_NVLINK_ERROR_DL_CRC", "DCGM_FI_DEV_NVLINK_ERROR_DL_RECOVERY", "DCGM_FI_DEV_NVLINK_ERROR_DL_REPLAY"}
 
 # Parameters declared by the ArgoCDApplicationTemplates vCluster Platform bundles, as of
 # loft-enterprise main on 2026-10-28 (pkg/defaults/argocdtemplates). Refresh when a task starts

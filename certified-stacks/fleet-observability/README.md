@@ -357,7 +357,7 @@ Open questions for the Platform and vCluster teams, found while building and tes
 
 - **Fleet-level alerting.** The query proxy authenticates the signed-in user's cookie, so the control plane Grafana cannot evaluate alert rules server-side. A service identity for the proxy, or alert evaluation in the gateway, would allow fleet-wide rules; until then alerting is per cluster.
 - **Bundled `nvidia-gpu-operator` template, DCGM injection.** Expose `dcgm.env` so `DCGM_ENABLE_INJECTION_APIS=1` can be set for fault-injection tests on real hardware.
-- **Bundled `nvidia-gpu-operator` template.** A DCGM field-list parameter (or this Stack's six extra fields in its default list and the ServiceMonitor on) would let this Stack stop carrying the operator's Argo CD spec inline.
+- **Bundled `nvidia-gpu-operator` template.** A DCGM field-list parameter (or this Stack's nine extra fields in its default list and the ServiceMonitor on) would let this Stack stop carrying the operator's Argo CD spec inline.
 - **Bundled `fleet-observability-prometheus` and `fleet-observability-grafana`.** Rule files and Alertmanager on the backend, and `sidecar.alerts` plus an Editor group on Grafana, so fleet dashboards and rules can be provisioned from ConfigMaps and operators can edit.
 - **`platformHost`.** The certified-stack loader could fill it from `LOFT_HOST` as the bundled Grafana template does, and the Fleet Observability page could offer an Install action that creates the host StackInstance.
 - **Argo CD registration of the control plane cluster** goes through the Platform proxy URL; on a loft.host tunnel that takes the tunnel down. An in-cluster registration option would remove the only operational hazard the host Stack has.
