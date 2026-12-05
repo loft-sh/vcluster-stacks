@@ -1,0 +1,48 @@
+# Kernel module parameters for a GPU Operator-managed NVIDIA driver.
+#
+# The GPU Operator passes module parameters through a ConfigMap named in
+# ClusterPolicy spec.driver.kernelModuleConfig.name: its key nvidia.conf holds one or more
+# parameters per line, and the driver container writes them to modprobe.d as
+# "options nvidia <parameters>" (NVIDIA/gpu-driver-container, _get_module_params). So the file
+# carries bare parameters, without the "options nvidia" prefix.
+#
+# With profilingForAllUsers on, nvidia.conf sets NVreg_RestrictProfilingToAdminUsers=0, so ncu
+# and other profilers read GPU performance counters without root. With it off the ConfigMap holds
+# only a marker and the GPU Operator task does not reference it. A driver preinstalled on the host
+# never reads it: set the parameter on the host instead.
+#
+# It deploys into gpu-operator, the namespace the operator reads kernelModuleConfig from.
+#
+# Stack-driven AppInstances do not apply parameter defaults, so every value is guarded.
+apiVersion: management.loft.sh/v1
+kind: App
+metadata:
+  name: fleet-observability-gpu-driver-config
+  labels:
+    app.kubernetes.io/part-of: fleet-observability-stack
+  annotations:
+    vcluster.com/certified: "true"
+spec:
+  displayName: Fleet Observability - GPU Driver Module Parameters
+  description: ConfigMap of NVIDIA kernel module parameters the GPU Operator loads its driver with; sets NVreg_RestrictProfilingToAdminUsers=0 when profiling is opened to all users.
+  defaultNamespace: gpu-operator
+  parameters:
+    - variable: profilingForAllUsers
+      label: GPU profiling for all users
+      description: Exposes GPU performance counters to every user on the node (NVIDIA restricts them by default since CVE-2018-6260). Changing it reloads the driver, which restarts GPU workloads.
+      type: boolean
+      defaultValue: "false"
+  config:
+    manifests: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: fleet-observability-kernel-module-params
+        namespace: {{ .Release.Namespace }}
+      data:
+      {{- if eq (toString (.Values.profilingForAllUsers | default "false")) "true" }}
+        nvidia.conf: |
+          NVreg_RestrictProfilingToAdminUsers=0
+      {{- else }}
+        reason: "profilingForAllUsers is off; the GPU Operator does not reference this ConfigMap."
+      {{- end }}

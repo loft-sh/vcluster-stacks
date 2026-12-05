@@ -19,6 +19,8 @@ spec:
     minGPUs: "1"
     driverPreinstalled: "false"
     # Tenant monitoring, weekly health checks and cordon on a failed check are on by default.
-    # Send alerts somewhere:
-    alertWebhookUrl: https://hooks.example.com/services/replace-me
+    # To send alerts somewhere, set a receiver and its credential in the Platform UI rather than
+    # in a file kept in Git, for example:
+    #   alertReceiver: slack
+    #   alertWebhookUrl: <Slack incoming webhook URL>
   prunePolicy: Prune

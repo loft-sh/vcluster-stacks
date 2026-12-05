@@ -18,16 +18,26 @@
 #   dcgm-diag    NVIDIA DCGM diagnostics (dcgmi diag -r <level>) in NVIDIA's DCGM image, which
 #                starts its own host engine; privileged, as the operator's DCGM DaemonSet is.
 #   nccl         nccl-tests all_reduce_perf across the node's GPUs (CoreWeave's public image).
-#   gpu-burn     gpu-burn with tensor cores for 300s (community image); it prints FAULTY and
-#                exits 0, so the wrapper greps. Off by default.
-#   ib-write-bw  ib_write_bw loopback smoke test (perftest in CoreWeave's image). Off by default:
-#                it needs an RDMA NIC and is not a pairwise two-node test.
+#   gpu-burn     gpu-burn with tensor cores for gpuBurnSeconds (300 by default; community image);
+#                it prints FAULTY and exits 0, so the wrapper greps. On by default.
+#   ib-write-bw  ib_write_bw loopback smoke test (perftest in CoreWeave's image), privileged so it
+#                can open the node's RDMA device. Off by default: it fails on a node without an
+#                RDMA NIC, and it is not a pairwise two-node test.
 #   nvbandwidth  NVIDIA nvbandwidth host-to-device and device-to-host copy-engine bandwidth on
 #                every GPU, which validates PCIe bandwidth (community image built from
 #                NVIDIA/nvbandwidth; NVIDIA publishes none). Off by default.
 #
+# A second suspended CronJob, gpu-healthcheck-burn-in, runs the acceptance burn-in for new nodes:
+# dcgmi diag level 4, gpu-burn for burnInGpuBurnSeconds, nccl-tests, and nvbandwidth and
+# ib_write_bw when their switches are on, with burnInTimeoutMinutes per check.
+#
 # Run every enabled check now: kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-weekly run-now
 # Run one check now:           kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-dcgm-diag diag-now
+# Run the burn-in now:         kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-burn-in burn-in
+#
+# The Job templates in the runner ConfigMap carry placeholders (__DIAG_LEVEL__, __GPU_BURN_SECONDS__,
+# __DEADLINE__) the dispatcher fills from its environment, so the weekly and burn-in CronJobs share
+# one set of templates.
 #
 # Stack-driven AppInstances do not apply parameter defaults, so every value is guarded.
 apiVersion: management.loft.sh/v1
@@ -40,7 +50,7 @@ metadata:
     vcluster.com/certified: "true"
 spec:
   displayName: Fleet Observability - Active GPU Health Checks
-  description: Weekly dcgmi diag and nccl-tests on idle GPU nodes (gpu-burn, ib_write_bw and nvbandwidth optional), recorded as node labels, ConfigMaps and Job status, with optional cordon on failure.
+  description: Weekly dcgmi diag, nccl-tests and gpu-burn on idle GPU nodes (ib_write_bw and nvbandwidth optional), plus a suspended burn-in CronJob for new nodes, recorded as node labels, ConfigMaps and Job status, with optional cordon on failure.
   defaultNamespace: monitoring
   parameters:
     - variable: healthCheckSchedule
@@ -59,10 +69,16 @@ spec:
       defaultValue: "true"
     - variable: gpuBurn
       label: Run gpu-burn
+      description: Full GPU load for gpuBurnSeconds on each idle node, every week.
       type: boolean
-      defaultValue: "false"
+      defaultValue: "true"
+    - variable: gpuBurnSeconds
+      label: gpu-burn duration (seconds)
+      type: string
+      defaultValue: "300"
     - variable: ibWriteBw
       label: Run ib_write_bw
+      description: Loopback smoke test on the node's RDMA device. A node without one fails the check (and is cordoned with cordonOnFailure), so enable it only where every GPU node has an InfiniBand or RoCE NIC.
       type: boolean
       defaultValue: "false"
     - variable: nvbandwidth
@@ -80,9 +96,20 @@ spec:
       type: string
       defaultValue: "0"
     - variable: jobTimeoutMinutes
-      label: Per-node timeout (minutes)
+      label: Per-check timeout (minutes)
+      description: Each check on each node gets this long. 45 covers dcgmi diag level 3, nccl-tests and a 300-second gpu-burn on an 8-GPU node.
       type: string
       defaultValue: "45"
+    - variable: burnInGpuBurnSeconds
+      label: Burn-in gpu-burn duration (seconds)
+      description: How long the burn-in CronJob runs gpu-burn on each node.
+      type: string
+      defaultValue: "7200"
+    - variable: burnInTimeoutMinutes
+      label: Burn-in per-check timeout (minutes)
+      description: Each burn-in check on each node gets this long. Must exceed dcgmi diag level 4 (up to two hours) and burnInGpuBurnSeconds.
+      type: string
+      defaultValue: "180"
     - variable: dcgmImage
       label: DCGM image
       description: Must carry dcgmi and nv-hostengine; keep it on the DCGM version the GPU Operator runs.
@@ -106,6 +133,10 @@ spec:
     manifests: |-
       {{- $schedule := .Values.healthCheckSchedule | default "0 3 * * 0" }}
       {{- $timeout := .Values.jobTimeoutMinutes | default "45" }}
+      {{- $diag := toString (.Values.diagLevel | default "3") }}
+      {{- $burn := toString (.Values.gpuBurnSeconds | default "300") }}
+      {{- $burnInBurn := toString (.Values.burnInGpuBurnSeconds | default "7200") }}
+      {{- $burnInTimeout := .Values.burnInTimeoutMinutes | default "180" }}
       apiVersion: v1
       kind: ServiceAccount
       metadata:
@@ -191,7 +222,9 @@ spec:
               short=$(echo "$node" | tr -c 'a-z0-9\n' '-' | cut -c1-30 | sed 's/-*$//')
               job="gpu-healthcheck-${check}-${short}-${ts}"
               echo "$node: starting $check as job/$job ($gpus GPU(s))"
-              sed -e "s|__JOB__|$job|g" -e "s|__NODE__|$node|g" -e "s|__GPUS__|$gpus|g" "/etc/gpu-healthcheck/job-${check}.yaml" | kubectl apply -f - >/dev/null
+              sed -e "s|__JOB__|$job|g" -e "s|__NODE__|$node|g" -e "s|__GPUS__|$gpus|g" \
+                -e "s|__DEADLINE__|$((TIMEOUT_MINUTES * 60))|g" -e "s|__DIAG_LEVEL__|$DIAG_LEVEL|g" \
+                -e "s|__GPU_BURN_SECONDS__|$GPU_BURN_SECONDS|g" "/etc/gpu-healthcheck/job-${check}.yaml" | kubectl apply -f - >/dev/null
               status=timeout; waited=0
               while [ "$waited" -lt "$((TIMEOUT_MINUTES * 60))" ]; do
                 s=$(kubectl get job "$job" -n "$ns" -o jsonpath='{.status.succeeded}/{.status.failed}')
@@ -232,7 +265,7 @@ spec:
           spec:
             backoffLimit: 0
             ttlSecondsAfterFinished: 604800
-            activeDeadlineSeconds: {{ mul $timeout 60 }}
+            activeDeadlineSeconds: __DEADLINE__
             template:
               metadata:
                 labels:
@@ -254,7 +287,7 @@ spec:
                         nv-hostengine -n -b 127.0.0.1 --log-level NONE -f - >/dev/null 2>&1 &
                         sleep 5
                         dcgmi discovery -l
-                        dcgmi diag -r {{ .Values.diagLevel | default "3" }} -j | tee /tmp/diag.json
+                        dcgmi diag -r __DIAG_LEVEL__ -j | tee /tmp/diag.json
                         rc=$?
                         grep -o '"status" *: *"[A-Za-z]*"' /tmp/diag.json | sort | uniq -c
                         exit $rc
@@ -272,7 +305,7 @@ spec:
           spec:
             backoffLimit: 0
             ttlSecondsAfterFinished: 604800
-            activeDeadlineSeconds: {{ mul $timeout 60 }}
+            activeDeadlineSeconds: __DEADLINE__
             template:
               metadata:
                 labels:
@@ -321,7 +354,7 @@ spec:
           spec:
             backoffLimit: 0
             ttlSecondsAfterFinished: 604800
-            activeDeadlineSeconds: {{ mul $timeout 60 }}
+            activeDeadlineSeconds: __DEADLINE__
             template:
               metadata:
                 labels:
@@ -341,7 +374,7 @@ spec:
                         bin=$(command -v gpu_burn || find / -name gpu_burn -type f 2>/dev/null | head -1)
                         [ -n "$bin" ] || { echo "gpu_burn not found in image"; exit 2; }
                         cd "$(dirname "$bin")"
-                        ./gpu_burn -tc 300 2>&1 | tee /tmp/gpu-burn.log
+                        ./gpu_burn -tc __GPU_BURN_SECONDS__ 2>&1 | tee /tmp/gpu-burn.log
                         if grep -q FAULTY /tmp/gpu-burn.log; then echo "gpu-burn reported a FAULTY GPU"; exit 1; fi
                         grep -q "OK" /tmp/gpu-burn.log
                     resources:
@@ -358,7 +391,7 @@ spec:
           spec:
             backoffLimit: 0
             ttlSecondsAfterFinished: 604800
-            activeDeadlineSeconds: {{ mul $timeout 60 }}
+            activeDeadlineSeconds: __DEADLINE__
             template:
               metadata:
                 labels:
@@ -372,9 +405,11 @@ spec:
                 containers:
                   - name: ib-write-bw
                     image: {{ .Values.ncclImage | default "ghcr.io/coreweave/nccl-tests:12.2.2-devel-ubuntu22.04-nccl2.27.7-1-e017d29" | quote }}
+                    # Privileged so /dev/infiniband (the uverbs devices) exists in the container:
+                    # ibv_devices reads sysfs and lists the NIC without it, but ib_write_bw cannot
+                    # open the device. No RDMA device plugin is assumed.
                     securityContext:
-                      capabilities:
-                        add: ["IPC_LOCK"]
+                      privileged: true
                     command: ["bash", "-c"]
                     args:
                       - |
@@ -397,7 +432,7 @@ spec:
           spec:
             backoffLimit: 0
             ttlSecondsAfterFinished: 604800
-            activeDeadlineSeconds: {{ mul $timeout 60 }}
+            activeDeadlineSeconds: __DEADLINE__
             template:
               metadata:
                 labels:
@@ -434,13 +469,18 @@ spec:
                         nvidia.com/gpu: __GPUS__
       {{- $enabled := list "dcgm-diag" }}
       {{- if eq (toString (.Values.ncclTests | default "true")) "true" }}{{ $enabled = append $enabled "nccl" }}{{ end }}
-      {{- if eq (toString (.Values.gpuBurn | default "false")) "true" }}{{ $enabled = append $enabled "gpu-burn" }}{{ end }}
-      {{- if eq (toString (.Values.ibWriteBw | default "false")) "true" }}{{ $enabled = append $enabled "ib-write-bw" }}{{ end }}
-      {{- if eq (toString (.Values.nvbandwidth | default "false")) "true" }}{{ $enabled = append $enabled "nvbandwidth" }}{{ end }}
-      {{- range $name, $checks := dict "weekly" $enabled "dcgm-diag" (list "dcgm-diag") "nccl" (list "nccl") "gpu-burn" (list "gpu-burn") "ib-write-bw" (list "ib-write-bw") "nvbandwidth" (list "nvbandwidth") }}
+      {{- if eq (toString (.Values.gpuBurn | default "true")) "true" }}{{ $enabled = append $enabled "gpu-burn" }}{{ end }}
+      {{- $burnIn := list "dcgm-diag" "nccl" "gpu-burn" }}
+      {{- if eq (toString (.Values.ibWriteBw | default "false")) "true" }}{{ $enabled = append $enabled "ib-write-bw" }}{{ $burnIn = append $burnIn "ib-write-bw" }}{{ end }}
+      {{- if eq (toString (.Values.nvbandwidth | default "false")) "true" }}{{ $enabled = append $enabled "nvbandwidth" }}{{ $burnIn = append $burnIn "nvbandwidth" }}{{ end }}
+      {{- $runs := dict "weekly" (dict "checks" $enabled "timeout" $timeout "diag" $diag "burn" $burn) "burn-in" (dict "checks" $burnIn "timeout" $burnInTimeout "diag" "4" "burn" $burnInBurn) }}
+      {{- range $check := list "dcgm-diag" "nccl" "gpu-burn" "ib-write-bw" "nvbandwidth" }}{{ $_ := set $runs $check (dict "checks" (list $check) "timeout" $timeout "diag" $diag "burn" $burn) }}{{ end }}
+      {{- range $name, $run := $runs }}
+      {{- $checks := $run.checks }}
       ---
       # gpu-healthcheck-weekly runs the enabled checks in sequence on the schedule. The others are
-      # suspended templates for `kubectl create job --from=cronjob/gpu-healthcheck-<check>`.
+      # suspended templates: gpu-healthcheck-burn-in for the burn-in of new nodes, and one per check
+      # for `kubectl create job --from=cronjob/gpu-healthcheck-<check>`.
       apiVersion: batch/v1
       kind: CronJob
       metadata:
@@ -457,7 +497,10 @@ spec:
         jobTemplate:
           spec:
             backoffLimit: 0
-            activeDeadlineSeconds: {{ mul $timeout 60 (len $checks) | add 900 }}
+            # A backstop only, below a week so a stuck run cannot block the next one (Forbid). Nodes
+            # run one after another, so the run's length grows with the node count, which the
+            # template cannot know; every wait inside run.sh is bounded by TIMEOUT_MINUTES instead.
+            activeDeadlineSeconds: 518400
             template:
               metadata:
                 labels:
@@ -488,9 +531,13 @@ spec:
                       - name: NAMESPACE
                         value: {{ $.Release.Namespace | quote }}
                       - name: TIMEOUT_MINUTES
-                        value: {{ $timeout | quote }}
+                        value: {{ $run.timeout | quote }}
+                      - name: DIAG_LEVEL
+                        value: {{ $run.diag | quote }}
+                      - name: GPU_BURN_SECONDS
+                        value: {{ $run.burn | quote }}
                       - name: CORDON_ON_FAILURE
-                        value: {{ toString ($.Values.cordonOnFailure | default "false") | quote }}
+                        value: {{ toString ($.Values.cordonOnFailure | default "true") | quote }}
                     command: ["bash", "/etc/gpu-healthcheck/run.sh"{{ range $checks }}, {{ . | quote }}{{ end }}]
                     volumeMounts:
                       - name: runner

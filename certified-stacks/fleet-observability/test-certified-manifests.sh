@@ -515,6 +515,9 @@ for path in example_files:
 # defaults as values, plus the value sets the Stacks actually pass.
 renders = []
 for stack_name, path in (("host", "stacktemplate-host.yaml"), ("gpu", "stacktemplate-gpu-cluster.yaml")):
+    # A parameter passed straight through ('{{ .Values.x }}') renders with the StackTemplate's
+    # default, as on an install that sets nothing; any other template becomes a placeholder.
+    stack_defaults = {p["variable"]: p.get("defaultValue", "") for p in load(path)["spec"].get("parameters") or []}
     for task in load(path)["spec"]["tasks"]:
         if "app" not in task or not task["app"].get("templateRef"):
             continue
@@ -525,7 +528,11 @@ for stack_name, path in (("host", "stacktemplate-host.yaml"), ("gpu", "stacktemp
             values = {p["variable"]: p.get("defaultValue", "") for p in app["spec"].get("parameters") or []}
             values["__image__"] = "ghcr.io/loft-sh/vcluster-platform:test"
             for k, v in (task["app"].get("parameters") or {}).items():
-                values[k] = re.sub(r"{{[^}]*}}", "x", str(v)) if "{{" in str(v) else str(v)
+                plain = re.fullmatch(r"{{\s*\.Values\.(\w+)(\s*\|\s*toString)?\s*}}", str(v))
+                if plain and plain.group(1) in stack_defaults:
+                    values[k] = stack_defaults[plain.group(1)]
+                else:
+                    values[k] = re.sub(r"{{[^}]*}}", "x", str(v)) if "{{" in str(v) else str(v)
             if "platformHost" in values:
                 values["platformHost"] = "https://platform.example.com"
             renders.append({"app": name, "task": f"{stack_name}/{task['name']}", "manifests": app["_text"], "values": values, "namespace": app["spec"]["defaultNamespace"]})
@@ -610,8 +617,8 @@ if sys.argv[2] == "fleet-observability-gpu-rules":
         sys.exit(1)
 if sys.argv[2] == "fleet-observability-health-checks":
     cron = [d for d in docs if d.get("kind") == "CronJob"]
-    if {c["metadata"]["name"] for c in cron} != {"gpu-healthcheck-weekly", "gpu-healthcheck-dcgm-diag", "gpu-healthcheck-nccl", "gpu-healthcheck-gpu-burn", "gpu-healthcheck-ib-write-bw", "gpu-healthcheck-nvbandwidth"}:
-        print(f"FAIL App {sys.argv[2]}: expected the weekly and five per-check CronJobs, found {[c['metadata']['name'] for c in cron]}", file=sys.stderr)
+    if {c["metadata"]["name"] for c in cron} != {"gpu-healthcheck-weekly", "gpu-healthcheck-burn-in", "gpu-healthcheck-dcgm-diag", "gpu-healthcheck-nccl", "gpu-healthcheck-gpu-burn", "gpu-healthcheck-ib-write-bw", "gpu-healthcheck-nvbandwidth"}:
+        print(f"FAIL App {sys.argv[2]}: expected the weekly, burn-in and five per-check CronJobs, found {[c['metadata']['name'] for c in cron]}", file=sys.stderr)
         sys.exit(1)
     weekly = next(c for c in cron if c["metadata"]["name"] == "gpu-healthcheck-weekly")
     if weekly["spec"].get("suspend") or any(c["spec"].get("suspend") is not True for c in cron if c is not weekly):
@@ -622,7 +629,34 @@ if sys.argv[2] == "fleet-observability-health-checks":
         if key not in runner["data"]:
             print(f"FAIL App {sys.argv[2]}: runner ConfigMap lacks {key}", file=sys.stderr); sys.exit(1)
         if key.endswith(".yaml"):
-            yaml.safe_load(runner["data"][key].replace("__GPUS__", "1"))
+            job = yaml.safe_load(runner["data"][key].replace("__GPUS__", "1"))
+            # The dispatcher fills these from its environment, so the weekly and burn-in
+            # CronJobs can share the templates; a literal here would ignore the burn-in settings.
+            if job["spec"]["activeDeadlineSeconds"] != "__DEADLINE__":
+                print(f"FAIL App {sys.argv[2]}: {key} must take activeDeadlineSeconds from __DEADLINE__", file=sys.stderr); sys.exit(1)
+    if "-r __DIAG_LEVEL__" not in runner["data"]["job-dcgm-diag.yaml"] or "-tc __GPU_BURN_SECONDS__" not in runner["data"]["job-gpu-burn.yaml"]:
+        print(f"FAIL App {sys.argv[2]}: dcgmi diag and gpu-burn must read __DIAG_LEVEL__ and __GPU_BURN_SECONDS__", file=sys.stderr); sys.exit(1)
+    for placeholder in ("__DEADLINE__", "__DIAG_LEVEL__", "__GPU_BURN_SECONDS__"):
+        if placeholder not in runner["data"]["run.sh"]:
+            print(f"FAIL App {sys.argv[2]}: run.sh does not fill {placeholder}", file=sys.stderr); sys.exit(1)
+    ib = yaml.safe_load(runner["data"]["job-ib-write-bw.yaml"].replace("__GPUS__", "1"))
+    if not ib["spec"]["template"]["spec"]["containers"][0]["securityContext"].get("privileged"):
+        print(f"FAIL App {sys.argv[2]}: ib-write-bw must be privileged to open /dev/infiniband", file=sys.stderr); sys.exit(1)
+    def env(c):
+        container = c["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
+        return {e["name"]: e["value"] for e in container["env"]}, container["command"][2:]
+    wenv, wchecks = env(weekly)
+    if wchecks != ["dcgm-diag", "nccl", "gpu-burn"] or wenv["GPU_BURN_SECONDS"] != "300" or wenv["DIAG_LEVEL"] != "3" or wenv["TIMEOUT_MINUTES"] != "45":
+        print(f"FAIL App {sys.argv[2]}: with Stack defaults the weekly run must be dcgm-diag, nccl, gpu-burn (300 s, diag 3, 45 min), found {wchecks} {wenv}", file=sys.stderr); sys.exit(1)
+    burn = next(c for c in cron if c["metadata"]["name"] == "gpu-healthcheck-burn-in")
+    benv, bchecks = env(burn)
+    if bchecks[:3] != ["dcgm-diag", "nccl", "gpu-burn"] or benv["DIAG_LEVEL"] != "4" or benv["GPU_BURN_SECONDS"] != "7200" or benv["TIMEOUT_MINUTES"] != "180":
+        print(f"FAIL App {sys.argv[2]}: the burn-in must run diag level 4, nccl and gpu-burn for 7200 s with 180 min per check, found {bchecks} {benv}", file=sys.stderr); sys.exit(1)
+    # Nodes run one after another, so a deadline sized from the check count alone kills a run on a
+    # larger fleet: the dispatchers carry only a sub-week backstop.
+    for c in cron:
+        if c["spec"]["jobTemplate"]["spec"]["activeDeadlineSeconds"] != 518400:
+            print(f"FAIL App {sys.argv[2]}: {c['metadata']['name']} dispatcher deadline must be the 6-day backstop", file=sys.stderr); sys.exit(1)
 if sys.argv[2] == "fleet-observability-dashboards":
     import json as _json
     for d in docs:
@@ -643,3 +677,104 @@ for d in docs:
 RENDERED
   echo "ok App $app renders as task $task"
 done
+
+# Renders the Stack never produces with its own values: an App installed on its own (no values,
+# so only the template guards apply), each Alertmanager receiver type, and the profiling switch.
+python3 - "$root" "$work" <<'CASES'
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+root, work = Path(sys.argv[1]), Path(sys.argv[2])
+failed = []
+
+
+def render(name, template, values):
+    chart = work / f"case-{name}"
+    (chart / "templates").mkdir(parents=True)
+    (chart / "Chart.yaml").write_text("apiVersion: v2\nname: case\nversion: 0.0.0\n")
+    (chart / "templates" / "t.yaml").write_text(template + "\n")
+    (chart / "values.yaml").write_text(yaml.safe_dump(values))
+    out = subprocess.run(["helm", "template", "case", str(chart), "--namespace", "monitoring"], capture_output=True, text=True)
+    if out.returncode:
+        failed.append(f"{name}: does not render: {out.stderr.strip()}")
+        return []
+    return [d for d in yaml.safe_load_all(out.stdout) if d]
+
+
+def app(path):
+    return yaml.safe_load((root / path).read_text())["spec"]
+
+
+# Health checks without the Stack: the guards must match the App's parameter defaults.
+health = app("apps/05-health-checks.yaml")["config"]["manifests"]
+for name, values, cordon in (("health-defaults", {}, "true"), ("health-no-cordon", {"cordonOnFailure": "false"}, "false")):
+    docs = render(name, health, {"__image__": "img", **values})
+    weekly = next((d for d in docs if d.get("kind") == "CronJob" and d["metadata"]["name"] == "gpu-healthcheck-weekly"), None)
+    if weekly is None:
+        failed.append(f"{name}: no gpu-healthcheck-weekly"); continue
+    container = weekly["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
+    env = {e["name"]: e["value"] for e in container["env"]}
+    if env["CORDON_ON_FAILURE"] != cordon:
+        failed.append(f"{name}: CORDON_ON_FAILURE is {env['CORDON_ON_FAILURE']!r}, expected {cordon!r} (App default is on)")
+    if container["command"][2:] != ["dcgm-diag", "nccl", "gpu-burn"] or env["GPU_BURN_SECONDS"] != "300":
+        failed.append(f"{name}: the default weekly run must be dcgm-diag, nccl and a 300 s gpu-burn, found {container['command'][2:]} {env}")
+print("ok health checks render with the App defaults when installed without the Stack")
+
+# Alertmanager receivers.
+values_text = app("apps/03-kube-prometheus-stack.yaml")["config"]["values"]
+receivers = {
+    "none": ({}, "null", None),
+    "webhook": ({"alertWebhookUrl": "https://hooks.example.com/am"}, "fleet-observability-webhook", ("webhook_configs", "url", "https://hooks.example.com/am")),
+    "slack": ({"alertReceiver": "slack", "alertWebhookUrl": "https://hooks.slack.example.com/T/B/x"}, "fleet-observability-slack", ("slack_configs", "api_url", "https://hooks.slack.example.com/T/B/x")),
+    "pagerduty": ({"alertReceiver": "pagerduty", "alertPagerDutyRoutingKey": "0123abcd"}, "fleet-observability-pagerduty", ("pagerduty_configs", "routing_key", "0123abcd")),
+    "pagerduty-no-key": ({"alertReceiver": "pagerduty", "alertWebhookUrl": "https://hooks.example.com/am"}, "null", None),
+    "slack-no-url": ({"alertReceiver": "slack", "alertPagerDutyRoutingKey": "0123abcd"}, "null", None),
+}
+for name, (values, route, block) in receivers.items():
+    docs = render(f"alerts-{name}", values_text, values)
+    if not docs:
+        continue
+    config = docs[0]["alertmanager"]["config"]
+    if config["route"]["receiver"] != route:
+        failed.append(f"alerts {name}: route receiver is {config['route']['receiver']!r}, expected {route!r}")
+    by_name = {r["name"]: r for r in config["receivers"]}
+    if block is None:
+        if set(by_name) != {"null"}:
+            failed.append(f"alerts {name}: expected only the null receiver, found {sorted(by_name)}")
+        continue
+    key, field, value = block
+    entries = (by_name.get(route) or {}).get(key) or []
+    if len(entries) != 1 or entries[0].get(field) != value or entries[0].get("send_resolved") is not True:
+        failed.append(f"alerts {name}: receiver {route} must hold one {key} entry with {field} and send_resolved, found {by_name.get(route)}")
+    if set(by_name[route]) != {"name", key}:
+        failed.append(f"alerts {name}: receiver {route} must hold only {key}, found {sorted(by_name[route])}")
+print("ok Alertmanager renders the null, webhook, slack and pagerduty receivers")
+
+# Profiling for all users: the App's ConfigMap and the inline GPU Operator values agree.
+driver = app("apps/07-gpu-driver-config.yaml")["config"]["manifests"]
+gpu_task = next(t for t in yaml.safe_load((root / "stacktemplate-gpu-cluster.yaml").read_text())["spec"]["tasks"] if t["name"] == "gpuoperator")
+operator_values = gpu_task["argoCDApplication"]["template"]["spec"]["source"]["helm"]["values"]
+for on in (False, True):
+    switch = "true" if on else "false"
+    docs = render(f"driver-{switch}", driver, {"profilingForAllUsers": switch})
+    cm = docs[0] if docs else {}
+    data = cm.get("data") or {}
+    if on and data.get("nvidia.conf", "").split() != ["NVreg_RestrictProfilingToAdminUsers=0"]:
+        failed.append(f"driver config on: nvidia.conf must hold only NVreg_RestrictProfilingToAdminUsers=0 (the driver container adds 'options nvidia'), found {data}")
+    if not on and "nvidia.conf" in data:
+        failed.append("driver config off: must not carry nvidia.conf")
+    rendered = render(f"operator-{switch}", operator_values, {"profilingForAllUsers": switch, "driverPreinstalled": "false", "tenantMonitoring": "true"})
+    name = ((rendered[0] if rendered else {}).get("driver") or {}).get("kernelModuleConfig", {}).get("name")
+    expected = cm.get("metadata", {}).get("name") if on else ""
+    if name != expected:
+        failed.append(f"GPU Operator values with profilingForAllUsers={switch}: kernelModuleConfig.name is {name!r}, expected {expected!r}")
+print("ok profilingForAllUsers wires the kernel module ConfigMap into the GPU Operator")
+
+if failed:
+    for f in failed:
+        print(f"FAIL {f}", file=sys.stderr)
+    sys.exit(1)
+CASES

@@ -13,14 +13,18 @@
 # templateRef at a do-nothing App in the same namespace (the certified Run:ai pattern):
 #   tenantMonitoring  kube-prometheus-stack in `monitoring` (Prometheus, Alertmanager, Grafana
 #                     with Editors, node-exporter, kube-state-metrics) and the GPU alert rules
-#   healthChecks      weekly dcgmi diag and nccl-tests on idle GPU nodes (gpu-burn, ib_write_bw
-#                     and nvbandwidth behind their own switches), record only unless cordonOnFailure
+#   healthChecks      weekly dcgmi diag, nccl-tests and gpu-burn on idle GPU nodes (ib_write_bw
+#                     and nvbandwidth behind their own switches) plus a suspended burn-in CronJob;
+#                     failed nodes are cordoned unless cordonOnFailure is off
+#   profilingForAllUsers  NVreg_RestrictProfilingToAdminUsers=0 for an operator-managed driver
+#                     (off by default; no effect with driverPreinstalled)
 #
 # Every GPU component stays in its default namespace: the bundled collector scrapes
 # gpu-operator and fleet-intelligence by name, and the evaluator looks in monitoring.
 #
 # Tasks:
 #   monitoring    app: kube-prometheus-stack (or skip); first, its CRDs are needed below
+#   driverconfig  app: the GPU Operator's kernel module parameter ConfigMap, before the operator
 #   collector     argoCDApplication: the cluster collector, reading the delivered metrics-writer Secret
 #   gpuoperator   argoCDApplication (inline): the NVIDIA GPU Operator with the extra DCGM fields
 #   gpuready      app: waits for minGPUs allocatable GPUs, publishes gpucount
@@ -93,10 +97,32 @@ spec:
       type: boolean
       defaultValue: "true"
       section: Tenant Monitoring
+    - variable: alertReceiver
+      label: Alert Receiver Type
+      description: >-
+        How Alertmanager delivers every alert. webhook posts Alertmanager's own JSON payload to
+        alertWebhookUrl (an endpoint that accepts it, not a Slack or PagerDuty URL). slack posts to
+        a Slack incoming webhook at alertWebhookUrl. pagerduty sends Events API v2 events with
+        alertPagerDutyRoutingKey.
+      type: string
+      options:
+        - webhook
+        - slack
+        - pagerduty
+      defaultValue: webhook
+      section: Tenant Monitoring
     - variable: alertWebhookUrl
       label: Alert Webhook URL
-      description: Alertmanager sends every alert here (Slack, PagerDuty, Opsgenie or any HTTP receiver). Empty keeps alerts visible in Alertmanager and Grafana only.
-      type: string
+      description: >-
+        For the webhook and slack receivers. A credential: anyone holding it can post to the
+        destination. Empty (with no PagerDuty routing key) keeps alerts visible in Alertmanager and
+        Grafana only.
+      type: password
+      section: Tenant Monitoring
+    - variable: alertPagerDutyRoutingKey
+      label: PagerDuty Routing Key
+      description: Integration key of a PagerDuty Events API v2 integration, for the pagerduty receiver.
+      type: password
       section: Tenant Monitoring
     - variable: grafanaAdminPassword
       label: Tenant Grafana Admin Password
@@ -105,7 +131,7 @@ spec:
       section: Tenant Monitoring
     - variable: healthChecks
       label: Active Health Checks
-      description: Weekly dcgmi diag and nccl-tests on idle GPU nodes, recorded as node labels, ConfigMaps and Job status.
+      description: Weekly dcgmi diag, nccl-tests and gpu-burn on idle GPU nodes, recorded as node labels, ConfigMaps and Job status, plus a suspended burn-in CronJob for new nodes.
       type: boolean
       defaultValue: "true"
       section: Health Checks
@@ -132,13 +158,22 @@ spec:
       section: Health Checks
     - variable: gpuBurn
       label: Run gpu-burn
-      description: 300 seconds with tensor cores. Community image.
+      description: Full GPU load with tensor cores for gpuBurnSeconds on each idle node, every week. Community image.
       type: boolean
-      defaultValue: "false"
+      defaultValue: "true"
+      section: Health Checks
+    - variable: gpuBurnSeconds
+      label: gpu-burn Duration (seconds)
+      type: number
+      required: true
+      defaultValue: "300"
+      min: 30
       section: Health Checks
     - variable: ibWriteBw
       label: Run ib_write_bw
-      description: Loopback smoke test only; needs an RDMA NIC. Not the pairwise two-node test.
+      description: >-
+        Loopback smoke test on the node's RDMA device, not the pairwise two-node test. A node
+        without an InfiniBand or RoCE NIC fails it, so enable it only where every GPU node has one.
       type: boolean
       defaultValue: "false"
       section: Health Checks
@@ -161,6 +196,22 @@ spec:
       required: true
       defaultValue: "0"
       min: 0
+      section: Health Checks
+    - variable: burnInGpuBurnSeconds
+      label: Burn-in gpu-burn Duration (seconds)
+      description: How long the suspended gpu-healthcheck-burn-in CronJob runs gpu-burn on each node.
+      type: number
+      required: true
+      defaultValue: "7200"
+      min: 30
+      section: Health Checks
+    - variable: burnInTimeoutMinutes
+      label: Burn-in Per-Check Timeout (minutes)
+      description: Must exceed dcgmi diag level 4 (up to two hours) and the burn-in gpu-burn duration.
+      type: number
+      required: true
+      defaultValue: "180"
+      min: 10
       section: Health Checks
     - variable: gpuNodeSelector
       label: GPU Node Selector
@@ -185,6 +236,17 @@ spec:
     - variable: driverPreinstalled
       label: NVIDIA Driver Preinstalled
       description: Enable when the node OS image already contains the NVIDIA driver. The GPU Operator then skips the driver.
+      type: boolean
+      defaultValue: "false"
+      section: GPU Operator
+    - variable: profilingForAllUsers
+      label: GPU Profiling for All Users
+      description: >-
+        Loads the operator-managed driver with NVreg_RestrictProfilingToAdminUsers=0, so ncu and
+        other profilers work without root. This exposes GPU performance counters to every user on
+        the node (NVIDIA restricts them by default since CVE-2018-6260). Changing it reloads the
+        driver, which restarts the GPU workloads on each node. No effect with driverPreinstalled:
+        set the module parameter on the host instead.
       type: boolean
       defaultValue: "false"
       section: GPU Operator
@@ -215,7 +277,9 @@ spec:
         templateRef:
           name: 'fleet-observability-{{ if eq (toString .Values.tenantMonitoring) "true" }}kube-prometheus-stack{{ else }}skip-monitoring{{ end }}'
         parameters:
+          alertReceiver: '{{ .Values.alertReceiver }}'
           alertWebhookUrl: '{{ .Values.alertWebhookUrl }}'
+          alertPagerDutyRoutingKey: '{{ .Values.alertPagerDutyRoutingKey }}'
           grafanaAdminPassword: '{{ .Values.grafanaAdminPassword }}'
           retention: 10d
     - name: collector
@@ -230,6 +294,16 @@ spec:
           collectionInterval: '{{ .Values.collectionInterval }}'
           otlpCaData: '{{ .Values.otlpCaData }}'
           collectLogs: "false"
+    # Kernel module parameters for an operator-managed driver. The ConfigMap must exist before the
+    # GPU Operator's driver DaemonSet mounts it, so this runs first; with profilingForAllUsers off
+    # it holds no parameters and the operator does not reference it.
+    - name: driverconfig
+      timeout: 10m0s
+      app:
+        templateRef:
+          name: fleet-observability-gpu-driver-config
+        parameters:
+          profilingForAllUsers: '{{ .Values.profilingForAllUsers | toString }}'
     # The NVIDIA GPU Operator. An inline copy of the Argo CD spec Platform bundles as
     # nvidia-gpu-operator, reduced to this Stack's parameters, with dcgm-exporter configured for
     # per-pod attribution, the bundled field list plus six extra fields, and a
@@ -238,6 +312,7 @@ spec:
     - name: gpuoperator
       dependsOn:
         - monitoring
+        - driverconfig
       timeout: 45m0s
       argoCDApplication:
         template:
@@ -256,6 +331,10 @@ spec:
                     defaultRuntime: "containerd"
                   driver:
                     enabled: {{ if eq (toString .Values.driverPreinstalled) "true" }}false{{ else }}true{{ end }}
+                    # Kernel module parameters from the driverconfig task's ConfigMap, only with
+                    # profilingForAllUsers on.
+                    kernelModuleConfig:
+                      name: "{{ if eq (toString .Values.profilingForAllUsers) "true" }}fleet-observability-kernel-module-params{{ end }}"
                     nvidiaDriverCRD:
                       enabled: false
                       deployDefaultCR: true
@@ -442,8 +521,11 @@ spec:
           diagLevel: '{{ .Values.diagLevel }}'
           ncclTests: '{{ .Values.ncclTests | toString }}'
           gpuBurn: '{{ .Values.gpuBurn | toString }}'
+          gpuBurnSeconds: '{{ .Values.gpuBurnSeconds }}'
           ibWriteBw: '{{ .Values.ibWriteBw | toString }}'
           nvbandwidth: '{{ .Values.nvbandwidth | toString }}'
           cordonOnFailure: '{{ .Values.cordonOnFailure | toString }}'
           ncclMinBusBandwidth: '{{ .Values.ncclMinBusBandwidth }}'
           jobTimeoutMinutes: "45"
+          burnInGpuBurnSeconds: '{{ .Values.burnInGpuBurnSeconds }}'
+          burnInTimeoutMinutes: '{{ .Values.burnInTimeoutMinutes }}'

@@ -31,9 +31,15 @@ spec:
       data:
         reason: "This task is switched off on the StackInstance (tenantMonitoring or healthChecks)."
   parameters:
-    - variable: alertWebhookUrl
+    - variable: alertReceiver
       label: Ignored
       type: string
+    - variable: alertWebhookUrl
+      label: Ignored
+      type: password
+    - variable: alertPagerDutyRoutingKey
+      label: Ignored
+      type: password
     - variable: grafanaAdminPassword
       label: Ignored
       type: password
@@ -52,6 +58,9 @@ spec:
     - variable: gpuBurn
       label: Ignored
       type: string
+    - variable: gpuBurnSeconds
+      label: Ignored
+      type: string
     - variable: ibWriteBw
       label: Ignored
       type: string
@@ -65,5 +74,11 @@ spec:
       label: Ignored
       type: string
     - variable: jobTimeoutMinutes
+      label: Ignored
+      type: string
+    - variable: burnInGpuBurnSeconds
+      label: Ignored
+      type: string
+    - variable: burnInTimeoutMinutes
       label: Ignored
       type: string

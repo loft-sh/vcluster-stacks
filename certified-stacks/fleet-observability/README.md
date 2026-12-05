@@ -54,6 +54,7 @@ The Argo CD tasks reference ArgoCDApplicationTemplates that Platform bundles: `f
 | `apps/04-gpu-rules.yaml` | App: the GPU PrometheusRule and the tenant copy of the GPU monitoring dashboard (generated part). |
 | `apps/05-health-checks.yaml` | App: the active health-check CronJobs, runner script and RBAC. |
 | `apps/06-dashboards.yaml` | App: the fleet copy of the GPU monitoring dashboard for the control plane Grafana (generated). |
+| `apps/07-gpu-driver-config.yaml` | App: the GPU Operator's kernel module parameter ConfigMap (`profilingForAllUsers`). |
 | `dashboards/`, `render-dashboards.py` | The GPU monitoring dashboard source and the script that writes both copies. |
 | `example/stackinstance-*.yaml` | StackInstances for each Stack. |
 | `example/vcluster-template-gpu-private-nodes.yaml`, `example/nodeprofiles.yaml` | Not bundled. A provider-backed private GPU node pool template to copy and fill with your node provider. |
@@ -99,16 +100,21 @@ GPU variant only:
 | `cpuNodeSelector` | empty | `key=value` selector for the node that runs the gate Jobs. |
 | `minGPUs` | `1` | Allocatable `nvidia.com/gpu` the scheduler must advertise before the exporters start. |
 | `driverPreinstalled` | `false` | Skip the GPU Operator driver; the node image already carries it. |
+| `profilingForAllUsers` | `false` | Load the operator-managed driver with `NVreg_RestrictProfilingToAdminUsers=0`, see GPU profiling. |
 | `gpuOperatorVersion`, `fleetIntelligenceAgentVersion` | pinned | Chart versions. |
 | `tenantMonitoring` | `true` | kube-prometheus-stack in `monitoring` with the GPU alert rules and the GPU monitoring dashboard. |
-| `alertWebhookUrl` | empty | Alertmanager sends every alert to this webhook. Empty keeps alerts in Alertmanager and Grafana only. |
+| `alertReceiver` | `webhook` | How Alertmanager delivers alerts: `webhook`, `slack` or `pagerduty`, see Tenant monitoring and alerting. |
+| `alertWebhookUrl` | empty | Endpoint for the `webhook` and `slack` receivers. A credential. Empty, with no routing key, keeps alerts in Alertmanager and Grafana only. |
+| `alertPagerDutyRoutingKey` | empty | PagerDuty Events API v2 routing key for the `pagerduty` receiver. A credential. |
 | `grafanaAdminPassword` | empty | Tenant Grafana admin password. Empty lets the chart generate one, stored in the release's grafana Secret. |
 | `healthChecks` | `true` | Weekly active health checks on idle GPU nodes. |
 | `healthCheckSchedule` | `0 3 * * 0` | Cron schedule, Sunday 03:00 by default. |
 | `diagLevel` | `3` | `dcgmi diag` level (1 to 4). |
-| `ncclTests`, `gpuBurn`, `ibWriteBw`, `nvbandwidth` | `true`, `false`, `false`, `false` | Which checks run besides `dcgmi diag`. |
+| `ncclTests`, `gpuBurn`, `ibWriteBw`, `nvbandwidth` | `true`, `true`, `false`, `false` | Which checks run besides `dcgmi diag`. |
+| `gpuBurnSeconds` | `300` | How long the weekly gpu-burn loads each node. |
 | `cordonOnFailure` | `true` | Cordon and label a node that fails a check. Off records the result only. |
 | `ncclMinBusBandwidth` | `0` | The nccl check fails below this average bus bandwidth in GB/s; 0 disables it. |
+| `burnInGpuBurnSeconds`, `burnInTimeoutMinutes` | `7200`, `180` | gpu-burn duration and per-check timeout of the burn-in CronJob, see Burn-in. |
 
 Published output of the GPU variant: `gpucount`.
 
@@ -251,7 +257,17 @@ With `tenantMonitoring` on (the default), the GPU Stack installs kube-prometheus
 
 The rules (`apps/04-gpu-rules.yaml`, group `fleet-observability-gpu`): XID errors and GPU fell off the bus (XID 79), ECC double-bit and single-bit volatile errors, PCIe replays, GPU and memory temperature, row-remap failure, exporter down, failed active health checks, GPU node NotReady or cordoned, and a labeled heuristic for stalled jobs. Thresholds for the two temperature rules are App parameters. The group also records `gpu:tflops`, the estimated TFLOP/s per GPU (by `Hostname`, `gpu` and `modelName`): the tensor pipe's activity times the model's peak, the same expression the GPU Monitoring dashboard's TFLOP/s panel used and now reads. `render-dashboards.py` writes it. The fleet dashboard keeps the inline expression, because the fleet Prometheus does not load these rules.
 
-Alerts route through Alertmanager to `alertWebhookUrl` when set (Slack, PagerDuty, Opsgenie or any HTTP receiver), otherwise they stay visible in Alertmanager and Grafana. Signed-in users of the tenant Grafana are Editors, so a tenant can add dashboards and alert rules. Reach it with:
+Alertmanager sends every alert to one receiver, chosen by `alertReceiver`:
+
+| `alertReceiver` | Set | Alertmanager config |
+| --- | --- | --- |
+| `webhook` (default) | `alertWebhookUrl` | `webhook_configs`. Posts Alertmanager's own JSON payload, so the endpoint must accept it: an Alertmanager webhook adapter or a service's Alertmanager integration (Opsgenie has one). A Slack incoming webhook or the PagerDuty Events API rejects or garbles this payload; use the receivers below for those. |
+| `slack` | `alertWebhookUrl`, a Slack incoming webhook URL | `slack_configs` with `api_url`. Posts to the webhook's channel. |
+| `pagerduty` | `alertPagerDutyRoutingKey` | `pagerduty_configs` with `routing_key` (Events API v2). |
+
+Every receiver sends resolved notifications. With nothing set for the chosen receiver, alerts go to the `null` receiver and stay visible in Alertmanager and Grafana only. The URL and the routing key are credentials: both are password parameters, and neither belongs in a StackInstance kept in Git. For routing beyond one receiver, edit the Alertmanager config of the release or replace this App.
+
+Signed-in users of the tenant Grafana are Editors, so a tenant can add dashboards and alert rules. Reach it with:
 
 ```bash
 kubectl -n monitoring port-forward svc/$(kubectl -n monitoring get svc -l app.kubernetes.io/name=grafana -o jsonpath='{.items[0].metadata.name}') 3000:80
@@ -265,6 +281,8 @@ kubectl -n monitoring get secret -l app.kubernetes.io/name=grafana -o jsonpath='
 
 The GPU monitoring dashboard is provisioned there and, as a fleet-wide copy, in the control plane Grafana.
 
+Who can open the tenant Grafana: it has no SSO, anonymous access or self sign-up (chart defaults), and its Service is `ClusterIP`, so it is reachable only through a port-forward or an ingress you add. Out of the box one account exists, `admin`, and whoever can read the grafana Secret in `monitoring` (or knows `grafanaAdminPassword`) can sign in as it. To give other people access, sign in as `admin` and create their users under Administration, Users and access, Users; new users join the main organization as Editors (`auto_assign_org_role`), and an admin can change a user's role there. People also need Kubernetes access that allows `port-forward` to the Grafana Service in `monitoring`, unless you expose it.
+
 Fleet-level alerting (rules on the control plane Grafana over every cluster) is not part of this Stack: the Platform query proxy that Grafana reads through authenticates the signed-in user, so server-side rule evaluation has no identity. See Engineering handover.
 
 ## Active health checks
@@ -275,11 +293,43 @@ With `healthChecks` on (the default), the GPU Stack installs the CronJob `gpu-he
 | --- | --- | --- | --- |
 | `dcgm-diag` | on | `nvcr.io/nvidia/cloud-native/dcgm` (NVIDIA) | `dcgmi diag -r <diagLevel>` exit 0, run against the image's own host engine, privileged like the operator's DCGM DaemonSet. |
 | `nccl` | on | `ghcr.io/coreweave/nccl-tests` (CUDA 12.2 build, runs on driver 535 and newer) | `all_reduce_perf` over every GPU on the node, data-checked, exits 0; with `ncclMinBusBandwidth` set, also meets that bus bandwidth. |
-| `gpu-burn` | off | `docker.io/oguzpastirmaci/gpu-burn` (community) | 300 s with tensor cores and no `FAULTY` in the output. |
+| `gpu-burn` | on | `docker.io/oguzpastirmaci/gpu-burn` (community) | `gpuBurnSeconds` (300 by default) of full load with tensor cores and no `FAULTY` in the output. Cost: each idle GPU node runs at full GPU load for that long every week. |
 | `nvbandwidth` | off | `ghcr.io/slapshin/nvbw` (community build of NVIDIA/nvbandwidth on CUDA 12.8, runs on driver 570 and newer) | `nvbandwidth -t host_to_device_memcpy_ce device_to_host_memcpy_ce` exits 0 with a `SUM` bandwidth line for both directions and no `ERROR` line (nvbandwidth exits 0 even when a testcase is waived or fails). A single-node PCIe check; set `nvbandwidthImage` to run your own build. |
-| `ib-write-bw` | off | perftest in the nccl-tests image | Loopback `ib_write_bw` on the node's RDMA device. A smoke test, not a pairwise two-node test. |
+| `ib-write-bw` | off | perftest in the nccl-tests image | Loopback `ib_write_bw` on the node's first RDMA device (InfiniBand or RoCE), privileged so it can open `/dev/infiniband`. A smoke test, not a pairwise two-node test. A node without an RDMA device fails it (and is cordoned with `cordonOnFailure`), so turn it on only where every GPU node has one. |
+
+Each check on each node gets `jobTimeoutMinutes` (45 by default, a fixed value in the Stack), which covers `dcgmi diag` level 3, nccl-tests and a 300-second gpu-burn on an 8-GPU node; level 4 takes up to two hours, so use it through the burn-in CronJob, not the weekly one. Nodes are tested one after another, so a run lasts roughly the per-node time multiplied by the number of idle GPU nodes. The dispatcher Job carries only a 6-day backstop deadline.
 
 Results surface three ways: a node label `fleet-observability.vcluster.com/healthcheck-<check>` (`pass`, `fail`, `skipped-busy`, `skipped-cordoned`) with a timestamp annotation, a ConfigMap `gpu-healthcheck-<check>-<node>` in `monitoring` with the last 40 lines of output, and the Jobs themselves, which kube-state-metrics exports to the tenant Prometheus (`kube_job_status_failed`, alert `GpuHealthCheckFailed`) and the collector exports to the fleet (`k8s_job_failed_pods`, the GPU monitoring dashboard's health-check tables). With `cordonOnFailure` on (the default), a failed node is also cordoned and labeled `k8saas.nvidia.com/cordon-by=fleet-observability-healthcheck` with the check as `cordon-reason`, the keys NVIDIA's node tooling uses, so operators can tell this cordon from others; uncordon it after repair. Run everything now with `kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-weekly run-now`, or one check with `--from=cronjob/gpu-healthcheck-<check>` (those five CronJobs are suspended templates).
+
+## Burn-in
+
+The suspended CronJob `gpu-healthcheck-burn-in` runs the same dispatcher with acceptance settings for nodes before they take work:
+
+| Check | Burn-in setting |
+| --- | --- |
+| `dcgm-diag` | `dcgmi diag -r 4`, the extended diagnostics (up to two hours per node). |
+| `nccl` | `all_reduce_perf` over every GPU, data-checked, held to `ncclMinBusBandwidth`. |
+| `gpu-burn` | `burnInGpuBurnSeconds` of full load (two hours by default). |
+| `nvbandwidth`, `ib-write-bw` | Included when their switches are on. |
+
+Each check on each node gets `burnInTimeoutMinutes` (180 by default); raise it with `burnInGpuBurnSeconds`. Expect about four to five hours per 8-GPU node with the defaults, nodes one after another.
+
+To burn in new nodes:
+
+1. Set `ncclMinBusBandwidth` from a known-good node of the same type: run the weekly checks there and read the `Avg bus bandwidth` line from the `gpu-healthcheck-nccl-<node>` ConfigMap. With `0` the nccl check proves only that collectives complete. Turn on `nvbandwidth` when the driver is 570 or newer, and `ibWriteBw` when the nodes have RDMA NICs.
+2. Keep regular workloads off the new nodes with a taint, for example `kubectl taint node <node> fleet-observability.vcluster.com/burn-in=:NoSchedule`. The check Jobs tolerate every taint and are pinned by node name. Do not cordon them: the dispatcher skips cordoned nodes.
+3. Start the run: `kubectl -n monitoring create job --from=cronjob/gpu-healthcheck-burn-in burn-in`, and follow it with `kubectl -n monitoring logs -f job/burn-in`. It tests every idle, uncordoned GPU node, not only the new ones.
+4. Read the result: `kubectl get nodes -L fleet-observability.vcluster.com/healthcheck-dcgm-diag,fleet-observability.vcluster.com/healthcheck-nccl,fleet-observability.vcluster.com/healthcheck-gpu-burn`, and the `gpu-healthcheck-<check>-<node>` ConfigMaps in `monitoring` for the last lines of each check's output.
+
+A node passes burn-in when every check it ran is labeled `pass` with a timestamp annotation from this run and the `burn-in` Job completed. `fail` on any check fails the node (with `cordonOnFailure` it is also cordoned and labeled with the check as `cordon-reason`); `skipped-busy` or `skipped-cordoned` means the node was not tested. Remove the taint from nodes that passed.
+
+## GPU profiling
+
+NVIDIA restricts GPU performance counters to administrators by default (`NVreg_RestrictProfilingToAdminUsers=1`, since CVE-2018-6260), so `ncu` and other profilers fail for other users. With `profilingForAllUsers` on and the driver managed by the GPU Operator, the `driverconfig` task writes `NVreg_RestrictProfilingToAdminUsers=0` to the ConfigMap `fleet-observability-kernel-module-params` in `gpu-operator`, and the operator loads the driver with it (`driver.kernelModuleConfig`). Check it with `kubectl -n gpu-operator get cm fleet-observability-kernel-module-params -o yaml`, or on a node with `cat /proc/driver/nvidia/params | grep RestrictProfiling`.
+
+Turning it on exposes the counters to every user on the node, which is the side channel the CVE describes; keep it off where tenants do not trust each other. Changing it reloads the driver, so GPU workloads on each node restart.
+
+With `driverPreinstalled` on, the driver comes from the host image and the operator never loads it, so this switch does nothing and the API cannot show the setting. Set `options nvidia NVreg_RestrictProfilingToAdminUsers=0` in the host's `/etc/modprobe.d/` (or the image build) and check it on the node.
 
 ## Upgrade
 

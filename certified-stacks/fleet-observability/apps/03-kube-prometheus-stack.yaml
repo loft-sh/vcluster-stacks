@@ -11,6 +11,13 @@
 # kube-prometheus-stack into `monitoring` under a fixed name, and a cluster running both would
 # collide on CRDs and operator anyway (see the README).
 #
+# Alert delivery: one receiver, chosen by alertReceiver. webhook renders webhook_configs, which
+# post Alertmanager's own JSON payload, so it suits endpoints built for it (an Alertmanager
+# webhook adapter, Opsgenie's or Squadcast's Alertmanager integration), not a raw Slack or
+# PagerDuty URL. slack renders slack_configs for a Slack incoming webhook; pagerduty renders
+# pagerduty_configs with an Events API v2 routing key. With no URL or key set, every alert goes
+# to the null receiver and stays visible in Alertmanager and Grafana only.
+#
 # Stack-driven AppInstances do not apply parameter defaults, so every value is guarded.
 apiVersion: management.loft.sh/v1
 kind: App
@@ -27,10 +34,23 @@ spec:
   wait: true
   timeout: 15m
   parameters:
+    - variable: alertReceiver
+      label: Alert receiver type
+      description: webhook posts Alertmanager's JSON payload to alertWebhookUrl; slack posts to a Slack incoming webhook at alertWebhookUrl; pagerduty sends Events API v2 events with alertPagerDutyRoutingKey.
+      type: string
+      options:
+        - webhook
+        - slack
+        - pagerduty
+      defaultValue: webhook
     - variable: alertWebhookUrl
       label: Alert webhook URL
-      description: Alertmanager sends every alert to this webhook (Slack, PagerDuty, Opsgenie or any HTTP receiver). Empty keeps a null receiver; alerts are still visible in Alertmanager and Grafana.
-      type: string
+      description: For the webhook and slack receivers. Empty keeps a null receiver; alerts are still visible in Alertmanager and Grafana.
+      type: password
+    - variable: alertPagerDutyRoutingKey
+      label: PagerDuty routing key
+      description: Integration key of a PagerDuty Events API v2 integration, for the pagerduty receiver.
+      type: password
     - variable: grafanaAdminPassword
       label: Grafana admin password
       description: Password of the tenant Grafana's admin user. Empty lets the chart generate one; read it from the release's grafana Secret (key admin-password).
@@ -46,6 +66,10 @@ spec:
       # renovate: datasource=helm depName=kube-prometheus-stack registryUrl=https://prometheus-community.github.io/helm-charts
       version: 92.17.0
     values: |
+      {{- $receiver := .Values.alertReceiver | default "webhook" }}
+      {{- $url := .Values.alertWebhookUrl | default "" }}
+      {{- $key := .Values.alertPagerDutyRoutingKey | default "" }}
+      {{- $deliver := or (and (eq $receiver "pagerduty") $key) (and (ne $receiver "pagerduty") $url) }}
       crds:
         enabled: true
       defaultRules:
@@ -65,18 +89,28 @@ spec:
             group_wait: 30s
             group_interval: 5m
             repeat_interval: 4h
-            receiver: {{ if .Values.alertWebhookUrl }}fleet-observability-webhook{{ else }}"null"{{ end }}
+            receiver: {{ if $deliver }}fleet-observability-{{ $receiver }}{{ else }}"null"{{ end }}
             routes:
               - receiver: "null"
                 matchers:
                   - alertname = "Watchdog"
           receivers:
             - name: "null"
-      {{- if .Values.alertWebhookUrl }}
-            - name: fleet-observability-webhook
-              webhook_configs:
-                - url: {{ .Values.alertWebhookUrl | quote }}
+      {{- if $deliver }}
+            - name: fleet-observability-{{ $receiver }}
+        {{- if eq $receiver "slack" }}
+              slack_configs:
+                - api_url: {{ $url | quote }}
                   send_resolved: true
+        {{- else if eq $receiver "pagerduty" }}
+              pagerduty_configs:
+                - routing_key: {{ $key | quote }}
+                  send_resolved: true
+        {{- else }}
+              webhook_configs:
+                - url: {{ $url | quote }}
+                  send_resolved: true
+        {{- end }}
       {{- end }}
       grafana:
         enabled: true
