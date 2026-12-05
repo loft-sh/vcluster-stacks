@@ -2,10 +2,11 @@
 
 Every stack directory under `certified-stacks/` and `community-stacks/` has a `stack.json` file. It describes one catalog entry: name, display name, description, author, supported Platform versions, and the manifest files to install. `stack.schema.json` defines the format.
 
-`stackcatalog.py` has two commands:
+`stackcatalog.py` has three commands:
 
 - `check` finds mistakes in the `stack.json` files.
 - `build` writes the files of a catalog release.
+- `release-order` finds the previous release of a tag, for `build --previous-index`, or refuses the tag.
 
 ## Prerequisites
 
@@ -13,7 +14,7 @@ Every stack directory under `certified-stacks/` and `community-stacks/` has a `s
 - PyYAML: `python3 -m pip install pyyaml` or `apt-get install python3-yaml`
 - jsonschema: `python3 -m pip install jsonschema` or `apt-get install python3-jsonschema`
 
-If one is missing, the tool says which one and exits with code 2.
+If one is missing, the tool says which one and exits with code 2. `release-order` needs neither.
 
 ## check
 
@@ -107,6 +108,22 @@ The README, the icon and `stack.json` are not included. `testdata/content-hash/`
 Two builds of the same files give the same archive bytes. Files are sorted by path, with time 0, mode 0644, and owner and group 0. The gzip header has time 0 and no file name.
 
 This holds with the standard zlib library. Systems that use zlib-ng instead, such as Fedora, compress differently and give other archive hashes.
+
+## release-order
+
+```bash
+python3 catalog/stackcatalog.py release-order --tag v1.4.0 --releases releases.tsv
+```
+
+The release workflow runs it before `build`. `--releases` has one line per published release: its tag, a tab, and `true` when the release has `index.json`, else `false`. Tags that are not `vMAJOR.MINOR.PATCH` are ignored.
+
+On success it prints `previous=<tag>` on stdout, with an empty tag when the build takes no previous index. The previous release is the one just below the tag. When it has no `index.json` and no older release has one either, the tag is the first release with files.
+
+It exits with code 1 and an `error:` line when:
+
+- The tag's release has no `index.json` yet and the tag is not higher than every other release that has one. The Platform never applies a catalog older than the one an entry came from. A release without `index.json` is ignored here: when its run failed, you can still run the workflow for it after a higher release appeared.
+- The release just below has no `index.json`, but an older one has. Every entry would look changed. Run the workflow for that release first, then for this tag again.
+- A line of the list or the tag cannot be read.
 
 ## Tests
 
