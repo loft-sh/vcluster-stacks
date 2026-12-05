@@ -131,6 +131,8 @@ The bundled template is the minimum: a shared-node cluster plus the three blocks
 
 To change a Stack value for a whole fleet (say `driverPreinstalled`), copy the template and set the value as a literal under `deploy.stacks[].parameters`, as the examples do. A value passed there is pinned on each cluster's StackInstance and stops following the Stack default, so pass only what differs. Do not re-declare Stack parameters as template parameters: the copies drift from the Stack's defaults, and the UI then shows two places to set one thing.
 
+Editing the parameters in a template does not reach clusters already created from it: the VirtualClusterInstance reports `TemplateSynced=False` ("Instance is out of date"). Set `spec.templateRef.syncOnce: true` on it, or use Update on the cluster in the UI, and the StackInstance picks up the new values.
+
 ## Install
 
 Platform bundles these resources. Use them from **Management > Stacks & Apps** or through the management API. The files in this directory are the development sources.
@@ -227,7 +229,7 @@ Two examples, both needing `serviceType: LoadBalancer` on the host Stack because
 
 ### Single node pool
 
-If the node provider offers only GPU node types, run everything on the GPU pool: omit `cpuNodeSelector`, leave the GPU NodeProfile untainted, and set `driverPreinstalled` to `"true"` when the provider installs the NVIDIA driver on the host (the GPU Operator's validator decides between host driver and driver container once, at first start). Tested with one `g2-standard-4` L4 spot node: node joined in 4 minutes, every task Healthy about 25 minutes after cluster creation.
+If the node provider offers only GPU node types, run everything on the GPU pool: omit `cpuNodeSelector`, leave the GPU NodeProfile untainted, and set `driverPreinstalled` to `"true"` when the provider installs the NVIDIA driver on the host (the GPU Operator uses a host driver it finds loaded, so moving to its driver container later means removing the host driver first, see GPU profiling). Tested with one `g2-standard-4` L4 spot node: node joined in 4 minutes, every task Healthy about 25 minutes after cluster creation.
 
 ## Verify
 
@@ -329,7 +331,13 @@ NVIDIA restricts GPU performance counters to administrators by default (`NVreg_R
 
 Turning it on exposes the counters to every user on the node, which is the side channel the CVE describes; keep it off where tenants do not trust each other. Changing it reloads the driver, so GPU workloads on each node restart.
 
-With `driverPreinstalled` on, the driver comes from the host image and the operator never loads it, so this switch does nothing and the API cannot show the setting. Set `options nvidia NVreg_RestrictProfilingToAdminUsers=0` in the host's `/etc/modprobe.d/` (or the image build) and check it on the node.
+With `driverPreinstalled` on, the driver comes from the host image and the operator never loads it, so this switch does nothing and the API cannot show the setting. Either set `options nvidia NVreg_RestrictProfilingToAdminUsers=0` in the host's `/etc/modprobe.d/` (or the image build) and check it on the node, or move the node to the operator's driver. Tested on one H100 node with Ubuntu 22.04 and kernel 6.8:
+
+1. On the node, purge the host driver packages (`nvidia-driver-*`, `nvidia-dkms-*`, the driver branch's `libnvidia-*`, `nvidia-fabricmanager-*`, `nvidia-persistenced`, `nvidia-modprobe`); the container toolkit can stay. Blacklist nouveau, run `update-initramfs -u` and reboot. `lsmod | grep nvidia` is then empty.
+2. Remove `driverPreinstalled` from the cluster's template (or set it to `"false"`), set `profilingForAllUsers` to `"true"`, and sync the cluster to the template (see Configure parameters).
+3. Wait for `kubectl get clusterpolicy` to report `ready`, then check `RmProfilingAdminOnly: 0` in `/proc/driver/nvidia/params` on the node.
+
+The operator installs the driver branch its version pins, which can differ from the one the host had. Do not cordon the node of a single-node cluster for this: kube-prometheus-stack's admission hook Job cannot schedule, the `monitoring` task fails, and the GPU Operator task waits behind it. GPU workloads cannot land early anyway, because the node advertises no GPUs until the driver is up.
 
 ## Upgrade
 
