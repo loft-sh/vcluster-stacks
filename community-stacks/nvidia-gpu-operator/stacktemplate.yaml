@@ -43,8 +43,6 @@ spec:
     workers, gated on GPUs the scheduler can actually see and proven with a CUDA smoke test.
   # NVIDIA's own NGC catalog logo for the GPU Operator, the icon in its Chart.yaml.
   icon: https://assets.nvidiagrid.net/ngc/logos/GPUoperator.png
-  owner:
-    team: loft-admins
   parameters:
     - variable: argoProject
       label: Argo CD Project

@@ -474,8 +474,7 @@ The fault handling parameters, from `cordon` to `circuitBreakerMaxNodes`, are li
 Parameters reach the tasks as strings, so quote booleans and numbers in a StackInstance:
 `cordon: "false"`.
 
-The templates are owned by the `loft-admins` team. Change `spec.owner` if your installation uses
-another team.
+The templates set no owner. Platform admins manage them through their role.
 
 ## Install
 

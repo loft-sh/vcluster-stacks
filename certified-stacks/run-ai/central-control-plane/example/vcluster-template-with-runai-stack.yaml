@@ -29,8 +29,6 @@ spec:
     foundation, provide ingress-nginx with IngressClass `nginx` and its LoadBalancer IPv4 address,
     and label the GPU nodes this tenant may use. Operate and delete shared host infrastructure
     outside this tenant lifecycle.
-  owner:
-    user: admin
   parameters:
     - variable: nodeSelectorValue
       label: "Node selector value"

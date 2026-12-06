@@ -12,8 +12,6 @@ metadata:
 spec:
   displayName: Tenant cluster with Radar
   description: Creates a tenant cluster, then installs Radar in it through deploy.stacks.
-  owner:
-    user: admin
   parameters:
     - variable: radarValues
       label: Radar settings

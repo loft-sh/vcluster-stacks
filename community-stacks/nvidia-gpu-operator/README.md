@@ -316,9 +316,9 @@ Notes:
   Operator controller and the gate Jobs stay Pending.
 - **`cpuNodePool` does not rename the NodeProfile.** If you change it, change the label in
   `nvidia-gpu-operator-cpu-services` to match.
-- **Ownership.** The templates are owned by the `loft-admins` team. Change `spec.owner` if your
-  installation uses another team. The Platform project must allow the tenant cluster template,
-  the node providers and both NodeProfiles.
+- **Access.** The templates set no owner. Platform admins manage them through their role. The
+  Platform project must allow the tenant cluster template, the node providers and both
+  NodeProfiles.
 
 ## Install
 

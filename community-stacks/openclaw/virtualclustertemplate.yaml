@@ -19,8 +19,6 @@ metadata:
 spec:
   displayName: OpenClaw agent tenant
   description: Creates a tenant cluster, then deploys the OpenClaw stack into it through deploy.stacks.
-  owner:
-    user: admin
   parameters:
     - variable: agentName
       label: Agent name
