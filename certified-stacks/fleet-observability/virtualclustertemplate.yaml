@@ -26,8 +26,6 @@ metadata:
 spec:
   displayName: Fleet Observability tenant
   description: A shared-node cluster that reports metrics to Fleet Observability, with or without the NVIDIA GPU exporters, installed through deploy.stacks with the Stack's defaults.
-  owner:
-    user: admin
   parameters:
     - variable: connector
       label: Observability Connector

@@ -2,7 +2,7 @@
 
 Installs vCluster Platform Fleet Observability as Stacks: once on the control plane cluster that runs Platform, and once per cluster. Clusters created from the bundled tenant template report metrics from first boot. A GPU variant adds the NVIDIA exporters the bundled GPU dashboards read, tenant-level monitoring and alerting in a `monitoring` namespace, and weekly active GPU health checks on idle nodes.
 
-Needs vCluster Platform 5.0 or later and vCluster 0.38 or later. Both carry credential delivery: a cluster whose `vcluster.yaml` sets `integrations.observability` fetches a scoped metrics-writer key from Platform and writes it as the `metrics-writer` Secret in its `observability` namespace. The collector mounts that Secret. Nothing in this Stack handles keys by hand.
+Needs vCluster Platform 5.1.0 or later and vCluster 0.38 or later. Both carry credential delivery: a cluster whose `vcluster.yaml` sets `integrations.observability` fetches a scoped metrics-writer key from Platform and writes it as the `metrics-writer` Secret in its `observability` namespace. The collector mounts that Secret. Nothing in this Stack handles keys by hand.
 
 ## Architecture
 
@@ -32,7 +32,7 @@ The Argo CD tasks reference ArgoCDApplicationTemplates that Platform bundles: `f
 
 ## Requirements
 
-- vCluster Platform 5.0 or later with an Enterprise license that includes Fleet Observability. Fleet Observability is off on Platforms backed by embedded Kubernetes.
+- vCluster Platform 5.1.0 or later with an Enterprise license that includes Fleet Observability. Fleet Observability is off on Platforms backed by embedded Kubernetes.
 - The Argo CD integration enabled, with an Argo CD connector registered on the control plane cluster and on every cluster that installs a Stack. The Argo CD project must permit the Prometheus, Grafana and NVIDIA chart sources and the destination namespaces (`vcluster-platform`, `observability`, `gpu-operator`, `fleet-intelligence`).
 - A LoadBalancer provider on the control plane cluster, unless every cluster runs on shared nodes of that same control plane cluster. Platform resolves the delivered gateway endpoint to the in-cluster Service name only for shared-node clusters it hosts itself; private nodes and clusters on other control plane clusters need the `LoadBalancer` connector.
 - Platform installed in `vcluster-platform` with the control plane cluster registered as `loft-cluster` and a `default` project. The bundled Prometheus and Grafana templates create AppInstances in `p-default` for `loft-cluster`.
@@ -59,7 +59,8 @@ The Argo CD tasks reference ArgoCDApplicationTemplates that Platform bundles: `f
 | `example/stackinstance-*.yaml` | StackInstances for each Stack. |
 | `example/vcluster-template-gpu-private-nodes.yaml`, `example/nodeprofiles.yaml` | Not bundled. A provider-backed private GPU node pool template to copy and fill with your node provider. |
 | `example/vcluster-template-gpu-manual-nodes.yaml` | Not bundled. A private-nodes GPU template for machines joined by hand or by a machine layer outside Platform. |
-| `min-platform-version` | `5.0.0`. Keeps the Stack out of Platform 4.x bundles. |
+| `stack.json` | Repo-backed catalog entry: supported Platform versions and manifests to install. |
+| `min-platform-version` | `5.1.0`. Keeps the Stack out of older Platform bundles. |
 | `test-certified-manifests.sh` | Static checks, see Test changes. |
 
 ## Configure parameters
@@ -135,7 +136,7 @@ Editing the parameters in a template does not reach clusters already created fro
 
 ## Install
 
-Platform bundles these resources. Use them from **Management > Stacks & Apps** or through the management API. The files in this directory are the development sources.
+Platform installs these resources from the repo-backed catalog. Use them from **Management > Stacks & Apps** or through the management API. The files in this directory are the development sources.
 
 ### Control plane cluster, once
 
@@ -184,7 +185,7 @@ With no template of your own, create the cluster from the bundled `fleet-observa
 
 For a fleet, make the template that carries the blocks the project's default (`allowedTemplates[].isDefault`). Provisioning scripts for private nodes must join the node and nothing more: the Stack owns the GPU Operator, and a script that installs it as well fails on a CRD conflict.
 
-When you create the cluster through the management API rather than the UI, pass every template parameter. Platform 5.0.0-alpha.9 does not fill a template parameter's default for an API-created VirtualClusterInstance, and a missing `connector` fails validation with "connector is required when observability is enabled":
+When you create the cluster through the management API rather than the UI, pass every template parameter; a missing `connector` fails validation with "connector is required when observability is enabled":
 
 ```yaml
 apiVersion: management.loft.sh/v1
@@ -341,9 +342,9 @@ The operator installs the driver branch its version pins, which can differ from 
 
 ## Upgrade
 
-Platform updates replace the bundled resources with each release. A StackInstance resolves its StackTemplate on every reconciliation, so a bundle update rolls out to existing StackInstances, including changed defaults: a default that changes in the bundle reaches every existing StackInstance that does not set that parameter itself, at the next bundle update. Templates and StackInstances that pass the parameter keep their values. This is the opposite of a hand-made Argo CD application, which keeps the parameter values it was created with. Chart versions are parameters with pinned defaults; set them on the StackInstance to move a cluster ahead of the bundle.
+When Platform syncs a new catalog release, it replaces the catalog-managed resources. A StackInstance resolves its StackTemplate on every reconciliation, so changed defaults reach existing StackInstances that do not set that parameter themselves. Templates and StackInstances that pass the parameter keep their values. This is the opposite of a hand-made Argo CD application, which keeps the parameter values it was created with. Chart versions are parameters with pinned defaults; set them on the StackInstance to move a cluster ahead of the catalog.
 
-Customized copies of the templates do not receive bundle updates. To customize, copy the StackTemplate under a new name and remove the `vcluster.com/certified` annotation.
+Customized copies of the templates do not receive catalog updates. To customize, copy the StackTemplate under a new name and remove the `vcluster.com/certified` annotation.
 
 ## Remove
 
@@ -368,7 +369,7 @@ Open questions for the Platform and vCluster teams, found while building and tes
 
 ## Known limitations
 
-- **Platform 5.0 or later only.** The Stack is excluded from 4.x bundles through `min-platform-version`. There is no 4.x path.
+- **Platform 5.1.0 or later only.** The catalog entry and `min-platform-version` both exclude older releases.
 - **The control plane cluster's own metrics are not collected.** Credential delivery exists only for clusters with a vCluster control plane, and an Argo CD task cannot be made optional. To collect the control plane cluster, create a `metrics-writer` access key with `spec.scope.clusters`, store it as the `metrics-writer` Secret in `observability` with keys `endpoint`, `token` and `ca.crt`, and deploy the bundled `cluster-collector` template to the control plane cluster.
 - **The host Stack needs a Platform with a real ingress host.** Its tasks are Argo CD Applications targeting the control plane cluster, so Platform registers that cluster in Argo CD through the Platform proxy URL, and Argo CD's controller caches the whole control plane cluster through it. On a Platform reached through a loft.host tunnel that traffic takes the tunnel down within minutes. Use the host Stack only where the Platform URL is served by an ingress on the control plane cluster.
 - **Fixed destination for the host Stack.** The bundled Prometheus and Grafana templates create AppInstances in `p-default` for `loft-cluster`. Other control plane clusters or projects are not supported by this Stack.
@@ -390,6 +391,6 @@ Open questions for the Platform and vCluster teams, found while building and tes
 ./certified-stacks/fleet-observability/test-certified-manifests.sh
 ```
 
-Needs Python 3 with PyYAML and Helm. The script checks parameter wiring across the StackTemplates, Apps, tenant templates and examples, the task graph, timeouts, that every bundled template is called only with parameters it declares, and renders both Apps through `helm template` with the values the Stacks pass. CI runs it and a server-side dry run against vCluster Platform 5.x; see `.github/workflows/validate.yml`.
+Needs Python 3 with PyYAML and Helm. The script checks parameter wiring across the StackTemplates, Apps, tenant templates and examples, the task graph, timeouts, that every bundled template is called only with parameters it declares, and renders both Apps through `helm template` with the values the Stacks pass. CI runs this script; the catalog CI job validates `stack.json`. The workflow's default server-side dry run uses Platform 4.12 and does not validate this Stack against Platform 5.1.
 
-Before proposing changes, test on a non-production Platform 5.x: install, create a cluster from the tenant template, query metrics through the gateway, update a parameter, and delete the cluster.
+Before proposing changes, test on a non-production Platform 5.1.0 or later: install, create a cluster from the tenant template, query metrics through the gateway, update a parameter, and delete the cluster.

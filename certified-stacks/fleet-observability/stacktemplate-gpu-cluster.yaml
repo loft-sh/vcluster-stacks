@@ -38,7 +38,7 @@
 # timeout exceeds its App timeout. Durations carry seconds (15m0s) because metav1.Duration
 # normalizes on write and a GitOps copy written as 15m drifts forever.
 #
-# Needs vCluster Platform 5.0 or later and vCluster 0.38 or later for credential delivery.
+# Needs vCluster Platform 5.1.0 or later and vCluster 0.38 or later for credential delivery.
 apiVersion: management.loft.sh/v1
 kind: StackTemplate
 metadata:

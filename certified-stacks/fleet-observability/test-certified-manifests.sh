@@ -157,8 +157,10 @@ for path in [*stack_files, *vct_files, *app_files, *example_files]:
             errors.append(f"{path}: {doc.get('kind')} {name!r} must carry the {PREFIX}- prefix")
 
 version = (root / "min-platform-version").read_text().strip()
-if not re.fullmatch(r"\d+\.\d+\.\d+", version) or int(version.split(".")[0]) < 5:
-    errors.append(f"min-platform-version: expected a semver of 5.0.0 or later, found {version!r}")
+if not re.fullmatch(r"\d+\.\d+\.\d+", version) or tuple(map(int, version.split("."))) < (5, 1, 0):
+    errors.append(f"min-platform-version: expected a semver of 5.1.0 or later, found {version!r}")
+if json.loads((root / "stack.json").read_text()).get("platformVersion") != f">={version}":
+    errors.append("stack.json: platformVersion must match min-platform-version")
 
 apps = {}
 for path in app_files:
@@ -406,6 +408,8 @@ def check_vct(path, bundled):
     if vct.get("kind") != "VirtualClusterTemplate":
         errors.append(f"{where}: expected kind VirtualClusterTemplate")
         return
+    if bundled and vct["spec"].get("owner"):
+        errors.append(f"{where}: catalog templates must not set a fixed owner")
     parameters = check_parameters(where, vct["spec"].get("parameters"))
     template = vct["spec"]["template"]
     labels = (template.get("instanceTemplate") or {}).get("metadata", {}).get("labels") or {}

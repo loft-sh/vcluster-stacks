@@ -13,8 +13,8 @@
 # exists only for clusters with a vCluster control plane, and an Argo CD task cannot be made
 # optional. The README documents the manual cluster-collector install for the control plane cluster.
 #
-# Needs vCluster Platform 5.0 or later: the per-cluster Stack relies on the metrics-writer Secret
-# that Platform delivers through integrations.observability, which 4.x does not have.
+# Needs vCluster Platform 5.1.0 or later: the per-cluster Stack relies on the metrics-writer Secret
+# that Platform delivers through integrations.observability.
 apiVersion: management.loft.sh/v1
 kind: StackTemplate
 metadata:

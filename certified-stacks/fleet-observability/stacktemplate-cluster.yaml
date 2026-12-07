@@ -6,7 +6,7 @@
 # The Stack exists so a VirtualClusterTemplate can install it through deploy.stacks, and so the
 # GPU variant (stacktemplate-gpu-cluster.yaml) shares its parameters.
 #
-# Needs vCluster Platform 5.0 or later and vCluster 0.38 or later for credential delivery.
+# Needs vCluster Platform 5.1.0 or later and vCluster 0.38 or later for credential delivery.
 apiVersion: management.loft.sh/v1
 kind: StackTemplate
 metadata:
