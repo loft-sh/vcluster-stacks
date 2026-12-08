@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import struct
 import sys
@@ -15,6 +16,7 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from unittest import mock
 
 # The repository does not ignore __pycache__, so importing the tool must not create it.
 sys.dont_write_bytecode = True
@@ -750,6 +752,109 @@ class CommandLineTest(unittest.TestCase):
         code, _, err = self.run_main("check", "/does/not/exist")
         self.assertEqual(code, 2)
         self.assertIn("does not exist", err)
+
+
+# Today's releases: three, none with index.json.
+TODAY = "v1.0.0\tfalse\nv1.1.0\tfalse\nv1.2.0\tfalse\n"
+
+
+class ReleaseOrderTest(unittest.TestCase):
+    def run_order(self, tag: str, releases: str) -> tuple[int, str, str]:
+        folder = Path(tempfile.mkdtemp(prefix="release-order-"))
+        self.addCleanup(shutil.rmtree, folder)
+        (folder / "releases.tsv").write_text(releases, encoding="utf-8")
+        return CommandLineTest.run_main(self, "release-order", "--tag", tag, "--releases", str(folder / "releases.tsv"))
+
+    def test_previous_release(self):
+        cases = {  # label: (tag, release list, the previous release)
+            "first release with files, made in the web page": ("v1.3.0", TODAY + "v1.3.0\tfalse\n", ""),
+            "first release with files, not listed yet": ("v1.3.0", TODAY, ""),
+            "next release takes the previous index": ("v1.4.0", TODAY + "v1.3.0\ttrue\nv1.4.0\tfalse\n", "v1.3.0"),
+            "run again for a release with index.json": ("v1.3.0", TODAY + "v1.3.0\ttrue\n", ""),
+            "run again for an older release while a higher one exists": (
+                "v1.3.0", TODAY + "v1.3.0\ttrue\nv1.4.0\ttrue\n", ""),
+            "run again for v1.4.0 takes the index of v1.3.0": (
+                "v1.4.0", TODAY + "v1.3.0\ttrue\nv1.4.0\ttrue\n", "v1.3.0"),
+            "tags that are not vMAJOR.MINOR.PATCH are ignored": (
+                "v1.3.0", "v1.9.0-rc.1\tfalse\ntest\ttrue\n" + TODAY, ""),
+            "version order, not text order": ("v1.10.0", "v1.2.0\ttrue\nv1.9.0\ttrue\n", "v1.9.0"),
+            "no release at all": ("v1.0.0", "", ""),
+            "a tag with a line separator in its name is ignored": ("v1.3.0", TODAY + "test x\ttrue\n", ""),
+            # Review of #51: the run for v1.4.0 failed and v1.5.0 was published before it ran again.
+            "failed release runs again after a higher release without files": (
+                "v1.4.0", TODAY + "v1.3.0\ttrue\nv1.4.0\tfalse\nv1.5.0\tfalse\n", "v1.3.0"),
+            "the higher release then takes the index of the repaired one": (
+                "v1.5.0", TODAY + "v1.3.0\ttrue\nv1.4.0\ttrue\nv1.5.0\tfalse\n", "v1.4.0"),
+            "a lower new tag above every release with index.json": (
+                "v1.3.5", TODAY + "v1.3.0\ttrue\nv1.4.0\tfalse\nv1.3.5\tfalse\n", "v1.3.0"),
+        }
+        for label, (tag, releases, previous) in cases.items():
+            with self.subTest(label):
+                code, out, err = self.run_order(tag, releases)
+                self.assertEqual((code, out), (0, f"previous={previous}\n"), err)
+                self.assertIn(f"previous index from {previous or 'none'}", err)
+
+    def test_refused(self):
+        cases = {  # label: (tag, release list, the error message)
+            "lower new tag": (
+                "v1.2.5", TODAY + "v1.3.0\ttrue\nv1.2.5\tfalse\n",
+                "error: v1.2.5 is not higher than the release v1.3.0. No file was built. "
+                "Delete the release v1.2.5 and its tag.\n"),
+            "lower new tag by version order, not text order": (
+                "v1.9.0", "v1.2.0\ttrue\nv1.10.0\ttrue\n",
+                "error: v1.9.0 is not higher than the release v1.10.0. No file was built. "
+                "Delete the release v1.9.0 and its tag.\n"),
+            "gap: v1.4.0 has no index.json, v1.3.0 has one": (
+                "v1.5.0", TODAY + "v1.3.0\ttrue\nv1.4.0\tfalse\nv1.5.0\tfalse\n",
+                "error: v1.4.0 has no index.json, but the older release v1.3.0 has one. "
+                "Run the workflow for v1.4.0 first, then for this tag again.\n"),
+            "gap: the message names the nearest older release with index.json": (
+                "v1.5.0", TODAY + "v1.2.5\ttrue\nv1.3.0\ttrue\nv1.4.0\tfalse\nv1.5.0\tfalse\n",
+                "error: v1.4.0 has no index.json, but the older release v1.3.0 has one. "
+                "Run the workflow for v1.4.0 first, then for this tag again.\n"),
+            "line without a tab": (
+                "v1.3.0", "v1.2.0 true\n",
+                "error: line 1 of the release list is not a tag, a tab, and true or false\n"),
+            "neither true nor false": (
+                "v1.3.0", "v1.2.0\ttrue\nv1.2.1\tyes\n",
+                "error: line 2 of the release list is not a tag, a tab, and true or false\n"),
+            "tag without patch": ("v1.3", TODAY, "error: the tag v1.3 is not vMAJOR.MINOR.PATCH\n"),
+            "tag with a leading zero": ("v1.03.0", TODAY, "error: the tag v1.03.0 is not vMAJOR.MINOR.PATCH\n"),
+        }
+        for label, (tag, releases, message) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self.run_order(tag, releases), (1, "", message))
+
+    def test_release_list_that_does_not_exist(self):
+        code, out, err = CommandLineTest.run_main(self, "release-order", "--tag", "v1.3.0", "--releases", "/does/not/exist")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("error: --releases /does/not/exist", err)
+
+    def test_runs_without_pyyaml_and_jsonschema(self):
+        # The release workflow runs release-order before it installs them.
+        with mock.patch.object(stackcatalog, "missing_prerequisites", return_value=["PyYAML"]):
+            self.assertEqual(self.run_order("v1.4.0", TODAY + "v1.3.0\ttrue\n")[:2], (0, "previous=v1.3.0\n"))
+            self.assertEqual(CommandLineTest.run_main(self, "check")[0], 2)
+
+    def test_problem_matcher(self):
+        matcher = json.loads((CATALOG.parent / ".github" / "stackcatalog-matcher.json").read_text(encoding="utf-8"))
+        pattern = matcher["problemMatcher"][0]["pattern"][0]
+        regexp = re.compile(pattern["regexp"])
+        cases = {  # line: (severity, file, message)
+            "error: v1.4.0 is not higher than the release v1.5.0. No file was built.":
+                ("error", None, "v1.4.0 is not higher than the release v1.5.0. No file was built."),
+            "error: certified-stacks/a/stack.json: unknown key 'homepage'":
+                ("error", "certified-stacks/a/stack.json", "unknown key 'homepage'"),
+            "warning: community-stacks/b/apps/x.yaml: has a Project in a text field":
+                ("warning", "community-stacks/b/apps/x.yaml", "has a Project in a text field"),
+        }
+        for line, want in cases.items():
+            with self.subTest(line):
+                match = regexp.match(line)
+                self.assertIsNotNone(match)
+                self.assertEqual(
+                    (match.group(pattern["severity"]), match.group(pattern["file"]), match.group(pattern["message"])), want)
+        self.assertIsNone(regexp.match("checked 3 entries: 0 errors, 0 warnings"))
 
 
 if __name__ == "__main__":
