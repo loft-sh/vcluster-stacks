@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "name": "agent-sandbox",
+  "displayName": "Agent Sandbox",
+  "description": "This Stack gives each team or agent fleet a cluster with private nodes, where the Kubernetes Agent Sandbox hands out isolated sandboxes for AI agents.",
+  "author": "vCluster Labs",
+  "readme": "README.md",
+  "platformVersion": ">=5.1.0",
+  "members": [
+    "manifests/*.yaml"
+  ]
+}
