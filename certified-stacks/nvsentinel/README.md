@@ -466,7 +466,7 @@ label `app.kubernetes.io/part-of: nvsentinel-stack`.
 | `dcgmHost` | empty | DCGM endpoint, when it is not the GPU Operator's Service. See [DCGM endpoint](#dcgm-endpoint). |
 | `dcgmPort` | `5555` | DCGM host engine port |
 | `driverPreinstalled` | `false` | `true` when the GPU node image has the NVIDIA driver. NVSentinel labels in preinstalled-driver mode, and the GPU reset Job finds `nvidia-smi` on the host. |
-| `version` | `v1.32.0` | NVSentinel chart and image version, and the Slinky drainer image tag |
+| `version` | `v1.33.0` | NVSentinel chart and image version, and the Slinky drainer image tag |
 
 The fault handling parameters, from `cordon` to `circuitBreakerMaxNodes`, are listed under
 [Fault handling](#fault-handling).
