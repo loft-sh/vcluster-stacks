@@ -64,7 +64,7 @@ expected = {
     "dedicated-control-plane/stacktemplate.yaml": {
         "ingressProvider": ["standard", "aws"],
         "tlsMode": ["self-signed", "user-provided"],
-        "gpuProvider": ["standard", "gke"],
+        "gpuProvider": ["standard", "gke", "existing"],
     },
     "central-control-plane/stacktemplate-host.yaml": {
         "ingressProvider": ["standard", "aws"],
@@ -181,14 +181,15 @@ RATIO
 
 # Each generated variant has one contiguous App sequence. File, App name, and display label agree.
 # A step may carry more than one App only where a Stack chooses between them at render time through
-# a templated `templateRef.name`; step 6 does exactly that for gpuProvider. The count is pinned per
+# a templated `templateRef.name`; step 6 uses gpuProvider and dedicated step 5 uses
+# gpuProvider or installPrometheusOperator. The count is pinned per
 # step so an accidental extra App is still caught, and every file for a step is validated, not just
 # the first, so the name-and-label agreement holds across all of them.
 for variant in dedicated-control-plane central-control-plane; do
   for step in 00 01 02 03 04 05 06 07 08; do
     mapfile -t apps < <(find "$root/$variant/apps" -maxdepth 1 -type f -name "$step-*.yaml" | sort)
-    # Step 6: 06-gpu-operator.yaml installs it, 06-gpu-operator-skip.yaml does not.
-    [[ "$step" == 06 ]] && want=2 || want=1
+    # Dedicated step 6 also supports an existing operator; central ships only standard and skip.
+    [[ "$step" == 06 && "$variant" == dedicated-control-plane ]] && want=3 || { [[ "$step" == 05 || "$step" == 06 ]] && want=2 || want=1; }
     [[ "${#apps[@]}" == "$want" ]] || {
       echo "FAIL $variant: expected $want App(s) for step $step, found ${#apps[@]}" >&2
       exit 1
@@ -537,6 +538,76 @@ fi
 require "$root/central-control-plane/apps/05-prometheus-operator.yaml" '^      fullnameOverride: kube-prometheus-stack$'
 require "$root/dedicated-control-plane/apps/05-prometheus-operator.yaml" '^      fullnameOverride: kube-prometheus-stack$'
 
+# One kube-prometheus-stack per `monitoring` namespace. When another Stack owns it (the Fleet
+# Observability GPU cluster Stack pins the same names), `gpuProvider: existing` selects
+# an App that installs no chart and waits for the operator Deployment NVIDIA Run:ai looks up. A task
+# cannot be skipped, so the switch is a templated `templateRef.name`, as for gpuProvider below.
+for variant in dedicated-control-plane central-control-plane; do
+  prom_skip="$root/$variant/apps/05-prometheus-operator-skip.yaml"
+  require "$prom_skip" '^  name: runai-step-05-prometheus-operator-skip$'
+  require "$prom_skip" '^    manifests: \|-$'
+  if grep -qE '^      (chart|repoURL|version):' "$prom_skip"; then
+    echo "FAIL $prom_skip: skip App must install no chart" >&2
+    exit 1
+  fi
+  # An AppInstance keeps its release namespace when the switch flips, and the wait reads this namespace.
+  require "$prom_skip" '^  defaultNamespace: monitoring$'
+  require "$root/$variant/apps/05-prometheus-operator.yaml" '^  defaultNamespace: monitoring$'
+  require "$prom_skip" '^  wait: true$'
+  require "$prom_skip" 'get deployment kube-prometheus-stack-operator'
+  require "$prom_skip" 'gpuProvider=existing'
+  require "$prom_skip" '^          resourceNames: \["kube-prometheus-stack-operator"\]$'
+done
+python3 - "$root" <<'PROMSWITCH' || exit 1
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import yaml
+
+root = Path(sys.argv[1])
+failed = False
+for variant in ("dedicated-control-plane", "central-control-plane"):
+    apps = {yaml.safe_load(p.read_text())["metadata"]["name"]: yaml.safe_load(p.read_text()) for p in (root / variant / "apps").glob("*.yaml")}
+    template = yaml.safe_load((root / variant / "stacktemplate.yaml").read_text())["spec"]
+    where = f"{variant}/stacktemplate.yaml"
+    parameter = next((p for p in template["parameters"] if p["variable"] == "installPrometheusOperator"), None)
+    task = next(t for t in template["tasks"] if t["name"] == "prometheus")
+    ref = task["app"]["templateRef"]["name"]
+    if variant == "central-control-plane":
+        if parameter is not None or ref != "runai-step-05-prometheus-operator":
+            print(f"FAIL {where}: central tenant must always install its Prometheus operator without a switch", file=sys.stderr)
+            failed = True
+        continue
+    if parameter is None or parameter.get("type") != "boolean" or parameter.get("defaultValue") != "true":
+        print(f"FAIL {where}: installPrometheusOperator must be a boolean parameter defaulting to true", file=sys.stderr)
+        failed = True
+        continue
+    # Existing GPU Stack selects both wait Apps with one parameter. The explicit Prometheus
+    # switch still supports a separate owner when GPU Operator is not Fleet-owned.
+    for gpu, value, skip in (("standard", True, False), ("standard", "true", False),
+                             ("gke", True, False), ("standard", False, True),
+                             ("standard", "false", True), ("existing", True, True),
+                             ("existing", "true", True), ("existing", False, True)):
+        with tempfile.TemporaryDirectory() as directory:
+            chart = Path(directory)
+            (chart / "templates").mkdir()
+            (chart / "Chart.yaml").write_text("apiVersion: v2\nname: switch\nversion: 0.1.0\n")
+            (chart / "values.yaml").write_text(yaml.safe_dump({"gpuProvider": gpu, "installPrometheusOperator": value}))
+            (chart / "templates/ref.yaml").write_text(f"name: {ref}\n")
+            out = subprocess.run(["helm", "template", "switch", str(chart)], capture_output=True, text=True)
+        got = (yaml.safe_load(out.stdout) or {}).get("name") if out.returncode == 0 else out.stderr.strip()
+        expected = "runai-step-05-prometheus-operator" + ("-skip" if skip else "")
+        if got != expected or got not in apps:
+            print(f"FAIL {where}: gpuProvider={gpu}, installPrometheusOperator={value!r} selects {got!r}, expected {expected}", file=sys.stderr)
+            failed = True
+        elif skip and int(apps[got]["spec"]["timeout"].rstrip("m")) >= int(task["timeout"].rstrip("m")):
+            print(f"FAIL {where}: wait App must time out before prometheus task", file=sys.stderr)
+            failed = True
+sys.exit(1 if failed else 0)
+PROMSWITCH
+
 # The charts installing is not the same as NVIDIA Run:ai working, and nothing else in the Stack
 # notices the difference.
 verify_app="$root/central-control-plane/apps/10-verify-cluster.yaml"
@@ -575,10 +646,89 @@ done
 # itself and not just that a quota exists: the wrong scope fails exactly like no quota at all.
 require "$namespace_app" '^        name: gpu-operator$'
 require "$namespace_app" '^      kind: ResourceQuota$'
+require "$namespace_app" 'lookup "v1" "Namespace" "" "gpu-operator"'
+require "$namespace_app" 'meta.helm.sh/release-name'
 require "$namespace_app" '^        namespace: gpu-operator$'
 require "$namespace_app" '^            - scopeName: PriorityClass$'
 require "$namespace_app" '^              operator: In$'
 require "$namespace_app" '^                - system-node-critical$'
+# Helm client mode cannot exercise lookup on an existing namespace. Simulate the API read in
+# server dry-run mode: absent, Fleet-owned, and this release's own namespace on upgrade.
+python3 - "$namespace_app" <<'NAMESPACELOOKUP' || exit 1
+import http.server
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+import yaml
+
+manifest = yaml.safe_load(Path(sys.argv[1]).read_text())["spec"]["config"]["manifests"]
+release = "runai-namespace"
+class API(http.server.BaseHTTPRequestHandler):
+    owner = None
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path.startswith("/api/v1/") and path != "/api/v1/namespaces/gpu-operator":
+            self.send_response(404)
+            self.end_headers()
+            return
+        if path == "/api/v1/namespaces/gpu-operator" and self.owner is None:
+            self.send_response(404)
+            self.end_headers()
+            return
+        data = (
+            {"kind": "Version", "gitVersion": "v1.30.0", "major": "1", "minor": "30"} if path == "/version" else
+            {"kind": "APIVersions", "apiVersion": "v1", "versions": ["v1"]} if path == "/api" else
+            {"kind": "APIGroupList", "apiVersion": "v1", "groups": []} if path == "/apis" else
+            {"kind": "APIResourceList", "apiVersion": "v1", "groupVersion": "v1", "resources": [
+                {"name": n, "singularName": "", "namespaced": scoped, "kind": kind, "verbs": ["get", "list"]}
+                for n, scoped, kind in (("namespaces", False, "Namespace"), ("resourcequotas", True, "ResourceQuota"))
+            ]} if path == "/api/v1" else
+            {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "gpu-operator",
+                "labels": {"app.kubernetes.io/managed-by": "Helm"},
+                "annotations": {"meta.helm.sh/release-name": self.owner, "meta.helm.sh/release-namespace": "runai"}}}
+        )
+        body = json.dumps(data).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), API)
+thread = threading.Thread(target=server.serve_forever, daemon=True)
+thread.start()
+try:
+    with tempfile.TemporaryDirectory() as directory:
+        chart = Path(directory)
+        (chart / "templates").mkdir()
+        (chart / "Chart.yaml").write_text("apiVersion: v2\nname: namespace-test\nversion: 0.1.0\n")
+        (chart / "templates/namespace.yaml").write_text(manifest)
+        (chart / "kubeconfig").write_text(yaml.safe_dump({
+            "apiVersion": "v1", "kind": "Config",
+            "clusters": [{"name": "test", "cluster": {"server": f"http://127.0.0.1:{server.server_port}"}}],
+            "users": [{"name": "test", "user": {}}],
+            "contexts": [{"name": "test", "context": {"cluster": "test", "user": "test"}}],
+            "current-context": "test",
+        }))
+        for owner, expected in ((None, True), ("fleet-operator", False), (release, True)):
+            API.owner = owner
+            cmd = ["helm", "template", release, str(chart), "--namespace", "runai", "--dry-run=server",
+                   "--disable-openapi-validation", "--kubeconfig", str(chart / "kubeconfig")]
+            output = subprocess.run(cmd, text=True, capture_output=True, timeout=30)
+            if output.returncode:
+                sys.exit(f"FAIL gpu-operator Namespace lookup with owner={owner}: {output.stderr}")
+            objects = {(o["kind"], o["metadata"]["name"]) for o in yaml.safe_load_all(output.stdout) if o}
+            if (("Namespace", "gpu-operator") in objects) != expected or ("ResourceQuota", "allow-system-critical-pods") not in objects:
+                sys.exit(f"FAIL gpu-operator Namespace lookup with owner={owner}: {objects}")
+finally:
+    server.shutdown()
+NAMESPACELOOKUP
 # Every gpu task must order itself after that namespace, or it can start first and spend its whole
 # timeout on pods admission keeps rejecting.
 for template in "$dedicated" "$central_host"; do
@@ -598,19 +748,75 @@ skip_app="$root/dedicated-control-plane/apps/06-gpu-operator-skip.yaml"
 require "$skip_app" '^  name: runai-step-06-gpu-operator-skip$'
 # The whole point of the skip App: it must not install the chart. `manifests` also takes precedence
 # over `chart` in the Platform, so a chart added here would be silently inert rather than loud.
-require "$skip_app" '^    manifests: |-$'
+require "$skip_app" '^    manifests: \|-$'
 if grep -qE '^      (chart|repoURL|version):' "$skip_app"; then
   echo "FAIL $skip_app: skip App must install no chart" >&2
   exit 1
 fi
-for template in "$dedicated" "$central_host"; do
-  require "$template" 'variable: gpuProvider'
-  require "$template" 'variable: gpuProvider'
-  if ! grep -qF -- 'templateRef: { name: "runai-step-06-gpu-operator{{ if eq .Values.gpuProvider \"gke\" }}-skip{{ end }}" }' "$template"; then
-    echo "FAIL $template: gpu templateRef must select the -skip App when gpuProvider is gke" >&2
-    exit 1
-  fi
-done
+existing="$root/dedicated-control-plane/apps/06-gpu-operator-existing.yaml"
+[[ ! -e "$root/central-control-plane/apps/06-gpu-operator-existing.yaml" ]] || {
+  echo "FAIL central-control-plane: unused existing GPU App must not be shipped" >&2
+  exit 1
+}
+require "$existing" '^  name: runai-step-06-gpu-operator-existing$'
+require "$existing" '^  defaultNamespace: gpu-operator$'
+require "$existing" '^    manifests: \|-$'
+require "$existing" '^  wait: true$'
+require "$existing" 'get clusterpolicy cluster-policy'
+require "$existing" 'get service nvidia-dcgm-exporter'
+require "$existing" 'resourceNames: \["cluster-policy"\]'
+require "$existing" 'resourceNames: \["nvidia-dcgm-exporter"\]'
+if grep -qE '^      (chart|repoURL|version):' "$existing"; then
+  echo "FAIL $existing: existing App must install no chart" >&2
+  exit 1
+fi
+python3 - "$root" <<'GPUSWITCH' || exit 1
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+import yaml
+
+root = Path(sys.argv[1])
+failed = False
+for variant, file in (("dedicated-control-plane", "stacktemplate.yaml"), ("central-control-plane", "stacktemplate-host.yaml")):
+    template = yaml.safe_load((root / variant / file).read_text())["spec"]
+    parameter = next(p for p in template["parameters"] if p["variable"] == "gpuProvider")
+    options = ["standard", "gke", "existing"] if variant == "dedicated-control-plane" else ["standard", "gke"]
+    if parameter.get("options") != options:
+        print(f"FAIL {variant}/{file}: gpuProvider options", file=sys.stderr)
+        failed = True
+    if variant == "dedicated-control-plane":
+        prometheus = next(p for p in template["parameters"] if p["variable"] == "installPrometheusOperator")
+        if "existing" not in prometheus.get("description", ""):
+            print(f"FAIL {variant}/{file}: Prometheus switch must explain the existing GPU provider override", file=sys.stderr)
+            failed = True
+    task = next(t for t in template["tasks"] if t["name"] == "gpu")
+    ref = task["app"]["templateRef"]["name"]
+    apps = {yaml.safe_load(p.read_text())["metadata"]["name"]: yaml.safe_load(p.read_text()) for p in (root / variant / "apps").glob("*.yaml")}
+    if variant == "dedicated-control-plane":
+        existing = apps["runai-step-06-gpu-operator-existing"]["spec"]
+        if "chart" in existing["config"] or set(p["variable"] for p in existing["parameters"]) != set(task["app"]["parameters"]):
+            print(f"FAIL {variant}: existing GPU App installs a chart or does not declare every task parameter", file=sys.stderr)
+            failed = True
+        if int(existing["timeout"].rstrip("m")) >= int(task["timeout"].rstrip("m")):
+            print(f"FAIL {variant}: existing GPU App must time out before gpu task", file=sys.stderr)
+            failed = True
+    for value, suffix in zip(options, ("", "-skip", "-existing")):
+        with tempfile.TemporaryDirectory() as directory:
+            chart = Path(directory)
+            (chart / "templates").mkdir()
+            (chart / "Chart.yaml").write_text("apiVersion: v2\nname: switch\nversion: 0.1.0\n")
+            (chart / "values.yaml").write_text(yaml.safe_dump({"gpuProvider": value}))
+            (chart / "templates/ref.yaml").write_text(f"name: {ref}\n")
+            out = subprocess.run(["helm", "template", "switch", str(chart)], capture_output=True, text=True)
+        got = (yaml.safe_load(out.stdout) or {}).get("name") if out.returncode == 0 else out.stderr.strip()
+        expected = f"runai-step-06-gpu-operator{suffix}"
+        if got != expected or got not in apps:
+            print(f"FAIL {variant}/{file}: gpuProvider={value} selects {got!r}, expected existing App {expected}", file=sys.stderr)
+            failed = True
+sys.exit(1 if failed else 0)
+GPUSWITCH
 require "$central" 'copyToControlPlaneNamespace: "false"'
 require "$dedicated" 'dependsOn: \[ingress, registry, namespace\]'
 require "$central_host" 'dependsOn: \[registry, namespace\]'

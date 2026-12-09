@@ -1,0 +1,128 @@
+# Step 6 when another Stack owns GPU Operator in gpu-operator.
+# Run:ai needs the ClusterPolicy ready and the DCGM exporter Service, not just the operator Deployment.
+apiVersion: management.loft.sh/v1
+kind: App
+metadata:
+  name: runai-step-06-gpu-operator-existing
+  labels:
+    runai.loft.sh/infra: "true"
+spec:
+  displayName: '[NVIDIA Run:ai Step - 6] NVIDIA GPU Operator (installed by another Stack)'
+  description: Installs no GPU Operator. Waits for the existing ClusterPolicy and DCGM exporter Service.
+  defaultNamespace: gpu-operator
+  wait: true
+  timeout: 12m
+  config:
+    manifests: |-
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: runai-gpu-operator-ready
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata:
+        name: runai-gpu-operator-ready
+      rules:
+        - apiGroups: [""]
+          resources: ["services"]
+          resourceNames: ["nvidia-dcgm-exporter"]
+          verbs: ["get"]
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata:
+        name: runai-gpu-operator-ready-{{ .Release.Name }}
+      rules:
+        - apiGroups: ["nvidia.com"]
+          resources: ["clusterpolicies"]
+          resourceNames: ["cluster-policy"]
+          verbs: ["get"]
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: runai-gpu-operator-ready
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: Role
+        name: runai-gpu-operator-ready
+      subjects:
+        - kind: ServiceAccount
+          name: runai-gpu-operator-ready
+          namespace: {{ .Release.Namespace }}
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata:
+        name: runai-gpu-operator-ready-{{ .Release.Name }}
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: ClusterRole
+        name: runai-gpu-operator-ready-{{ .Release.Name }}
+      subjects:
+        - kind: ServiceAccount
+          name: runai-gpu-operator-ready
+          namespace: {{ .Release.Namespace }}
+      ---
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: runai-gpu-operator-ready
+      spec:
+        backoffLimit: 0
+        activeDeadlineSeconds: 660
+        template:
+          spec:
+            serviceAccountName: runai-gpu-operator-ready
+            restartPolicy: Never
+            securityContext:
+              runAsNonRoot: true
+              seccompProfile:
+                type: RuntimeDefault
+            containers:
+              - name: wait
+                image: {{ .Values.__image__ | quote }}
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  readOnlyRootFilesystem: true
+                  capabilities:
+                    drop: ["ALL"]
+                resources:
+                  requests:
+                    cpu: 50m
+                    memory: 64Mi
+                  limits:
+                    cpu: 500m
+                    memory: 256Mi
+                env:
+                  - name: HOME
+                    value: /tmp
+                  - name: KUBECACHEDIR
+                    value: /tmp/.kube-cache
+                command: ["sh", "-ec"]
+                args:
+                  - |
+                    command -v kubectl >/dev/null || { echo "missing kubectl; the Platform image must provide it" >&2; exit 1; }
+                    for i in $(seq 1 120); do
+                      ready="$(kubectl get clusterpolicy cluster-policy -o jsonpath='{.status.state}' 2>/dev/null || true)"
+                      if [ "$ready" = ready ] && kubectl -n {{ .Release.Namespace }} get service nvidia-dcgm-exporter >/dev/null 2>&1; then
+                        echo "clusterpolicy/cluster-policy ready; service/nvidia-dcgm-exporter present in {{ .Release.Namespace }}"
+                        exit 0
+                      fi
+                      sleep 5
+                    done
+                    echo "ERROR: clusterpolicy/cluster-policy is not ready or service/nvidia-dcgm-exporter is missing in {{ .Release.Namespace }}." >&2
+                    echo "gpuProvider=existing expects the Fleet Observability GPU Stack to install GPU Operator first. Install or repair that Stack, or select gpuProvider=standard when it is absent." >&2
+                    exit 1
+                volumeMounts:
+                  - name: tmp
+                    mountPath: /tmp
+            volumes:
+              - name: tmp
+                emptyDir: {}
+  parameters:
+    # Task passes same values to all three Apps; none is used by this one.
+    - { variable: driverEnabled, type: boolean, defaultValue: "false", label: Install the NVIDIA driver, description: Ignored; the Fleet Stack owns the driver. }
+    - { variable: devicePluginEnabled, type: boolean, defaultValue: "true", label: Enable the device plugin, description: Ignored; the Fleet Stack owns the device plugin. }
+    - { variable: driverInstallDir, type: string, defaultValue: /run/nvidia/driver, label: Driver install directory, description: Ignored; the Fleet Stack owns the driver. }

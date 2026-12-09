@@ -399,6 +399,21 @@ isolation requires host CNI enforcement; compute remains shared:
 
 Use `dedicated-control-plane/` where compute isolation is required.
 
+## Next to Fleet Observability
+
+Central model: the Run:ai host Stack installs GPU Operator on the control plane cluster. Fleet's host
+Stack installs none there. Tenant clusters share GPU capacity through synced nodes; install only
+`fleet-observability-cluster` (collector) beside the Run:ai tenant Stack, **not** the Fleet GPU Stack.
+The latter starts another operator against the same GPUs and collides with the tenant's placeholder
+`nvidia-dcgm-exporter` Service. Tenant Stacks always install their own Prometheus operator; keep
+`gpuProvider: standard` on the host Stack. For a dedicated Run:ai Stack beside the Fleet GPU Stack,
+set `gpuProvider: existing` as described in the [dedicated guide](../dedicated-control-plane/README.md).
+Remove Run:ai before Fleet when both share a cluster.
+
+Chart Apps cannot conditionally skip installation, and StackTemplate templateRefs render without cluster
+`lookup`; choose the dedicated pairing explicitly. Run:ai's Prometheus chart is 87.17.0, Fleet's is
+92.17.0; their compatibility is not tested.
+
 ## Known gaps
 
 - **GPU metrics.** `dcgm-exporter` runs on the Control Plane Cluster in namespace `gpu-operator`,
@@ -423,6 +438,7 @@ Use `dedicated-control-plane/` where compute isolation is required.
 | `apps/02-discover.yaml` | App `runai-step-02-discover`. Central-only. Waits for objects another Stack wrote or the vCluster syncer placed, so a task can declare outputs over them. |
 | `apps/03-tenant-facts.yaml` | App `runai-step-03-tenant-facts`. Central-only. Writes the one per-tenant Secret the tenant Stack reads. |
 | `apps/04-bootstrap.yaml` | App `runai-step-04-bootstrap-host`. Named apart from dedicated control-plane tenancy's `runai-step-04-bootstrap` because it runs on the Control Plane Cluster and takes `hookImagePullSecret`. |
+| `apps/05-prometheus-operator-skip.yaml` | Shared App `runai-step-05-prometheus-operator-skip`. Dedicated model selects it when Fleet owns both operators; central tenant does not reference it. |
 | `apps/09-gpu-stack-shim.yaml` | App `runai-step-09-gpu-stack-shim`. Central-only. Installs no GPU stack. Creates the DCGM exporter Service the NVIDIA Run:ai operator looks up, with nothing behind it. |
 | `apps/10-verify-cluster.yaml` | App `runai-step-10-verify-cluster`. Central-only. Fails the tenant Stack when the NVIDIA Run:ai operator has not brought the scheduler up, instead of reporting Healthy over a dead cluster. |
 | `stacktemplate-host.yaml` | Shared control plane and GPU Operator. Apply once per Control Plane Cluster. |
@@ -482,6 +498,8 @@ Name registration instances `runai-reg-<tenantSlug>`. The host instance name is 
 bundle has installed correctly under both `runai` and other names.
 
 ## Remove
+
+The central tenant pairing uses Fleet's collector only, not its GPU Stack. For a dedicated Run:ai Stack paired with Fleet's GPU Stack, remove Run:ai first; otherwise it loses its GPU and Prometheus operators.
 
 Order matters, and nothing enforces it.
 

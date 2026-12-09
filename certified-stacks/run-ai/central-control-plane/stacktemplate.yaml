@@ -90,6 +90,7 @@ spec:
     - name: prometheus
       timeout: 15m
       app:
+        # Tenant clusters pair with Fleet's collector only; Run:ai installs their Prometheus operator.
         templateRef: { name: runai-step-05-prometheus-operator }
 
     # Installs no GPU stack. It creates the DCGM exporter Service the NVIDIA Run:ai operator looks up,

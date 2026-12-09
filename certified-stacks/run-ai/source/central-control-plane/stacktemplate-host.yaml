@@ -162,8 +162,7 @@ spec:
       timeout: 25m
       app:
         # A StackTemplate task cannot be conditionally skipped.
-        # `gpuProvider: gke` selects the `-skip` App. That App does not install GPU Operator.
-        # See `apps/06-gpu-operator-skip.yaml`.
+        # `gke` skips GPU Operator.
         templateRef: { name: "runai-step-06-gpu-operator{{ if eq .Values.gpuProvider \"gke\" }}-skip{{ end }}" }
         parameters:
           driverEnabled: "{{ .Values.gpuDriverEnabled }}"
