@@ -7,6 +7,17 @@
 # on a Platform that already has a default connector reports that in the task message instead
 # of silently replacing the fleet's gateway.
 #
+# Removal is refused while clusters remain enrolled. A pre-delete hook lists the clusters whose
+# vcluster.yaml enables integrations.observability with this connector and fails naming them, so
+# deleting the host Stack does not cut a reporting fleet off from its gateway. A cluster's values
+# are a YAML string on its VirtualClusterInstance (the rendered template in
+# status.virtualCluster.helmRelease.values, or spec.template.helmRelease.values for inline
+# values), so the hook parses each one with the helm binary of the Platform image, the only YAML
+# parser that image carries. allowRemovalWithEnrolledClusters is the deliberate override; Helm
+# runs the hook from the stored release, so it counts only when set before the deletion starts.
+# The hook holds a deletion for as long as Platform retries the uninstall, not forever (see the
+# README, Remove).
+#
 # A ConfigMap next to the Secret records the connector name, the gateway Service name and the
 # Grafana URL, so the Stack can read them as outputs without reading the Secret.
 #
@@ -144,6 +155,146 @@ spec:
               - name: tmp
                 emptyDir: {}
       ---
+      # Removal check. The RBAC objects are cluster-scoped because clusters live in every project
+      # namespace. hook-succeeded removes them once the whole pre-delete phase has passed, so a
+      # completed removal leaves no ServiceAccount that can read cluster values.
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: {{ $id }}-connector-removal-check
+        namespace: {{ $ns }}
+        annotations:
+          helm.sh/hook: pre-delete
+          helm.sh/hook-weight: "-5"
+          helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata:
+        name: {{ $id }}-connector-removal-check
+        annotations:
+          helm.sh/hook: pre-delete
+          helm.sh/hook-weight: "-5"
+          helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+      rules:
+        - apiGroups: ["storage.loft.sh"]
+          resources: ["virtualclusterinstances"]
+          verbs: ["list"]
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata:
+        name: {{ $id }}-connector-removal-check
+        annotations:
+          helm.sh/hook: pre-delete
+          helm.sh/hook-weight: "-5"
+          helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: ClusterRole
+        name: {{ $id }}-connector-removal-check
+      subjects:
+        - kind: ServiceAccount
+          name: {{ $id }}-connector-removal-check
+          namespace: {{ $ns }}
+      ---
+      # Fails the removal while a cluster still enables integrations.observability with this
+      # connector. A failed Job stays, so its log names the clusters.
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: {{ $id }}-connector-removal-check
+        namespace: {{ $ns }}
+        annotations:
+          helm.sh/hook: pre-delete
+          helm.sh/hook-weight: "0"
+          helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+      spec:
+        backoffLimit: 0
+        activeDeadlineSeconds: 120
+        template:
+          spec:
+            serviceAccountName: {{ $id }}-connector-removal-check
+            restartPolicy: Never
+            securityContext:
+              runAsNonRoot: true
+              seccompProfile:
+                type: RuntimeDefault
+            containers:
+              - name: check
+                image: {{ .Values.__image__ | quote }}
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  readOnlyRootFilesystem: true
+                  capabilities:
+                    drop: ["ALL"]
+                resources:
+                  requests:
+                    cpu: 50m
+                    memory: 64Mi
+                  limits:
+                    cpu: 500m
+                    memory: 256Mi
+                env:
+                  - name: HOME
+                    value: /tmp
+                  - name: KUBECACHEDIR
+                    value: /tmp/.kube-cache
+                  - name: CONNECTOR_ID
+                    value: {{ $id | quote }}
+                  - name: ALLOW_REMOVAL
+                    value: {{ .Values.allowRemovalWithEnrolledClusters | default "false" | toString | quote }}
+                command: ["sh", "-c"]
+                args:
+                  - |
+                    set -eu
+                    if [ "$ALLOW_REMOVAL" = "true" ]; then
+                      echo "allowRemovalWithEnrolledClusters is on: removing connector $CONNECTOR_ID without checking for enrolled clusters."
+                      exit 0
+                    fi
+                    command -v helm >/dev/null || { echo "ERROR: missing helm; the Platform image must provide it to parse cluster values." >&2; exit 1; }
+
+                    # One chart whose only template reads every cluster's values: helm is the
+                    # YAML parser, so comments, quoting and flow style in a vcluster.yaml all work.
+                    mkdir -p /tmp/enrolled/templates
+                    printf 'apiVersion: v2\nname: enrolled\nversion: 0.0.0\n' > /tmp/enrolled/Chart.yaml
+                    cat > /tmp/enrolled/templates/enrolled.yaml <<'TEMPLATE'
+                    {{ `{{- $v := .Values }}` }}
+                    {{ `{{- $enrolled := list }}` }}
+                    {{ `{{- range $v.clusters }}` }}
+                    {{ `{{- $o := dict }}` }}
+                    {{ `{{- with (.values | fromYaml) }}{{ with .integrations }}{{ with .observability }}{{ $o = . }}{{ end }}{{ end }}{{ end }}` }}
+                    {{ `{{- if and (eq (toString $o.enabled) "true") (eq (toString $o.connector) $v.connectorId) }}` }}
+                    {{ `{{- $enrolled = append $enrolled .name }}` }}
+                    {{ `{{- end }}` }}
+                    {{ `{{- end }}` }}
+                    {{ `enrolled: {{ $enrolled | join " " | quote }}` }}
+                    TEMPLATE
+
+                    kubectl get virtualclusterinstances.storage.loft.sh --all-namespaces -o json > /tmp/enrolled/instances.json
+                    jq --arg id "$CONNECTOR_ID" '{connectorId: $id, clusters: [.items[] | {
+                      name: (.metadata.namespace + "/" + .metadata.name),
+                      values: (.status.virtualCluster.helmRelease.values // .spec.template.helmRelease.values // "")
+                    }]}' /tmp/enrolled/instances.json > /tmp/enrolled/clusters.json
+                    helm template enrolled /tmp/enrolled --values /tmp/enrolled/clusters.json > /tmp/enrolled/rendered.yaml
+                    enrolled=$(sed -n 's/^enrolled: "\(.*\)"$/\1/p' /tmp/enrolled/rendered.yaml)
+
+                    if [ -z "$enrolled" ]; then
+                      echo "no cluster enables integrations.observability with connector $CONNECTOR_ID"
+                      exit 0
+                    fi
+                    echo "ERROR: clusters still report to observability connector $CONNECTOR_ID (project namespace/cluster):" >&2
+                    for cluster in $enrolled; do echo "  $cluster" >&2; done
+                    echo "Removing the connector stops their metrics. Delete those clusters, or set integrations.observability.enabled to false on them; Platform retries the removal and it then passes." >&2
+                    echo "allowRemovalWithEnrolledClusters removes the connector anyway, but only when it was set on the StackInstance before the deletion started." >&2
+                    exit 1
+                volumeMounts:
+                  - name: tmp
+                    mountPath: /tmp
+            volumes:
+              - name: tmp
+                emptyDir: {}
+      ---
       apiVersion: v1
       kind: Secret
       metadata:
@@ -217,3 +368,8 @@ spec:
       label: Fleet dashboard UID
       type: string
       defaultValue: vcluster-fleet-observability
+    - variable: allowRemovalWithEnrolledClusters
+      label: Allow removal with enrolled clusters
+      description: Off refuses to remove the connector while a cluster still enables integrations.observability with it. On removes it anyway, and those clusters stop reporting.
+      type: boolean
+      defaultValue: "false"

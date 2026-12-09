@@ -181,14 +181,16 @@ RATIO
 
 # Each generated variant has one contiguous App sequence. File, App name, and display label agree.
 # A step may carry more than one App only where a Stack chooses between them at render time through
-# a templated `templateRef.name`; step 6 does exactly that for gpuProvider. The count is pinned per
+# a templated `templateRef.name`; step 6 does exactly that for gpuProvider and step 5 for
+# installPrometheusOperator. The count is pinned per
 # step so an accidental extra App is still caught, and every file for a step is validated, not just
 # the first, so the name-and-label agreement holds across all of them.
 for variant in dedicated-control-plane central-control-plane; do
   for step in 00 01 02 03 04 05 06 07 08; do
     mapfile -t apps < <(find "$root/$variant/apps" -maxdepth 1 -type f -name "$step-*.yaml" | sort)
     # Step 6: 06-gpu-operator.yaml installs it, 06-gpu-operator-skip.yaml does not.
-    [[ "$step" == 06 ]] && want=2 || want=1
+    # Step 5: 05-prometheus-operator.yaml installs it, 05-prometheus-operator-skip.yaml waits for it.
+    [[ "$step" == 06 || "$step" == 05 ]] && want=2 || want=1
     [[ "${#apps[@]}" == "$want" ]] || {
       echo "FAIL $variant: expected $want App(s) for step $step, found ${#apps[@]}" >&2
       exit 1
@@ -536,6 +538,68 @@ fi
 # and NVIDIA Run:ai reports it missing while this task is Healthy.
 require "$root/central-control-plane/apps/05-prometheus-operator.yaml" '^      fullnameOverride: kube-prometheus-stack$'
 require "$root/dedicated-control-plane/apps/05-prometheus-operator.yaml" '^      fullnameOverride: kube-prometheus-stack$'
+
+# One kube-prometheus-stack per `monitoring` namespace. When another Stack owns it (the Fleet
+# Observability GPU cluster Stack pins the same names), `installPrometheusOperator: false` selects
+# an App that installs no chart and waits for the operator Deployment NVIDIA Run:ai looks up. A task
+# cannot be skipped, so the switch is a templated `templateRef.name`, as for gpuProvider below.
+for variant in dedicated-control-plane central-control-plane; do
+  prom_skip="$root/$variant/apps/05-prometheus-operator-skip.yaml"
+  require "$prom_skip" '^  name: runai-step-05-prometheus-operator-skip$'
+  require "$prom_skip" '^    manifests: \|-$'
+  if grep -qE '^      (chart|repoURL|version):' "$prom_skip"; then
+    echo "FAIL $prom_skip: skip App must install no chart" >&2
+    exit 1
+  fi
+  # An AppInstance keeps its release namespace when the switch flips, and the wait reads this namespace.
+  require "$prom_skip" '^  defaultNamespace: monitoring$'
+  require "$root/$variant/apps/05-prometheus-operator.yaml" '^  defaultNamespace: monitoring$'
+  require "$prom_skip" '^  wait: true$'
+  require "$prom_skip" 'get deployment kube-prometheus-stack-operator'
+  require "$prom_skip" '^          resourceNames: \["kube-prometheus-stack-operator"\]$'
+done
+python3 - "$root" <<'PROMSWITCH' || exit 1
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import yaml
+
+root = Path(sys.argv[1])
+failed = False
+for variant in ("dedicated-control-plane", "central-control-plane"):
+    apps = {yaml.safe_load(p.read_text())["metadata"]["name"]: yaml.safe_load(p.read_text()) for p in (root / variant / "apps").glob("*.yaml")}
+    template = yaml.safe_load((root / variant / "stacktemplate.yaml").read_text())["spec"]
+    where = f"{variant}/stacktemplate.yaml"
+    parameter = next((p for p in template["parameters"] if p["variable"] == "installPrometheusOperator"), None)
+    if parameter is None or parameter.get("type") != "boolean" or parameter.get("defaultValue") != "true":
+        print(f"FAIL {where}: installPrometheusOperator must be a boolean parameter that defaults to \"true\"", file=sys.stderr)
+        failed = True
+        continue
+    task = next(t for t in template["tasks"] if t["name"] == "prometheus")
+    ref = task["app"]["templateRef"]["name"]
+    # The Platform may hand a boolean parameter to the template as a bool or as its string form.
+    for value, expected in ((True, "runai-step-05-prometheus-operator"), ("true", "runai-step-05-prometheus-operator"), (False, "runai-step-05-prometheus-operator-skip"), ("false", "runai-step-05-prometheus-operator-skip")):
+        with tempfile.TemporaryDirectory() as directory:
+            chart = Path(directory)
+            (chart / "templates").mkdir()
+            (chart / "Chart.yaml").write_text("apiVersion: v2\nname: switch\nversion: 0.1.0\n")
+            (chart / "values.yaml").write_text(yaml.safe_dump({"installPrometheusOperator": value}))
+            (chart / "templates/ref.yaml").write_text(f"name: {ref}\n")
+            out = subprocess.run(["helm", "template", "switch", str(chart)], capture_output=True, text=True)
+        got = (yaml.safe_load(out.stdout) or {}).get("name") if out.returncode == 0 else out.stderr.strip()
+        if got != expected:
+            print(f"FAIL {where}: installPrometheusOperator={value!r} must select {expected}, found {got!r}", file=sys.stderr)
+            failed = True
+        elif got not in apps:
+            print(f"FAIL {where}: prometheus task selects {got}, which {variant}/apps does not contain", file=sys.stderr)
+            failed = True
+        elif apps[got]["spec"].get("wait") and int(apps[got]["spec"]["timeout"].rstrip("m")) >= int(task["timeout"].rstrip("m")):
+            print(f"FAIL {where}: App {got} timeout {apps[got]['spec']['timeout']} must be below the prometheus task timeout {task['timeout']}", file=sys.stderr)
+            failed = True
+sys.exit(1 if failed else 0)
+PROMSWITCH
 
 # The charts installing is not the same as NVIDIA Run:ai working, and nothing else in the Stack
 # notices the difference.

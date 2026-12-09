@@ -77,6 +77,11 @@ spec:
     - { variable: gpuDriverEnabled, type: boolean, defaultValue: "false", label: "Install GPU driver" }
     - { variable: gpuDevicePluginEnabled, type: boolean, defaultValue: "true", label: "Install GPU device plugin" }
     - { variable: gpuDriverInstallDir, type: string, defaultValue: /run/nvidia/driver, label: "GPU driver install directory" }
+    # Select who installs kube-prometheus-stack in `monitoring`.
+    # Set false when another Stack owns it there, such as the Fleet Observability GPU cluster Stack
+    # with tenant monitoring on. The `prometheus` task then waits for that install instead.
+    # Install that Stack first. See `apps/05-prometheus-operator-skip.yaml`.
+    - { variable: installPrometheusOperator, type: boolean, defaultValue: "true", label: "Install Prometheus operator" }
 
   tasks:
 
@@ -142,7 +147,10 @@ spec:
     - name: prometheus
       timeout: 15m
       app:
-        templateRef: { name: runai-step-05-prometheus-operator }
+        # A StackTemplate task cannot be conditionally skipped.
+        # `installPrometheusOperator: false` selects the `-skip` App. That App installs no chart
+        # and waits for the operator another Stack installs. See `apps/05-prometheus-operator-skip.yaml`.
+        templateRef: { name: "runai-step-05-prometheus-operator{{ if eq (toString .Values.installPrometheusOperator) \"false\" }}-skip{{ end }}" }
 
     # Use GPU nodes for this step.
     # Configure `nvidia` RuntimeClass and GPU node labels before you apply this stack.

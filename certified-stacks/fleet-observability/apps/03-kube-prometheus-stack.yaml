@@ -7,9 +7,15 @@
 # are picked up without labels.
 #
 # Platform bundles an App of the same chart, but at version 41.9.0 (2022); this App carries a
-# current pin. No fullnameOverride: the certified Run:ai Stack installs its own
-# kube-prometheus-stack into `monitoring` under a fixed name, and a cluster running both would
-# collide on CRDs and operator anyway (see the README).
+# current pin.
+#
+# This App owns kube-prometheus-stack in `monitoring`. fullnameOverride pins the chart's own
+# resources to `kube-prometheus-stack`, so the operator Deployment is
+# `kube-prometheus-stack-operator` whatever the release is called. The certified Run:ai Stack
+# looks that Deployment up by name and pins the same names in its own App: with its
+# installPrometheusOperator switch off it uses this install, and with the switch left on Helm
+# refuses whichever of the two installs second (see the README). The Grafana, node-exporter and
+# kube-state-metrics subcharts keep their release-derived names.
 #
 # Alert delivery: one receiver, chosen by alertReceiver. webhook renders webhook_configs, which
 # post Alertmanager's own JSON payload, so it suits endpoints built for it (an Alertmanager
@@ -70,6 +76,8 @@ spec:
       {{- $url := .Values.alertWebhookUrl | default "" }}
       {{- $key := .Values.alertPagerDutyRoutingKey | default "" }}
       {{- $deliver := or (and (eq $receiver "pagerduty") $key) (and (ne $receiver "pagerduty") $url) }}
+      # The name the Run:ai operator looks up and the Run:ai Stack's own App pins. See the header.
+      fullnameOverride: kube-prometheus-stack
       crds:
         enabled: true
       defaultRules:

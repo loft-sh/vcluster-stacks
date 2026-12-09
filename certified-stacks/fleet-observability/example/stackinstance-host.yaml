@@ -19,5 +19,7 @@ spec:
     serviceType: LoadBalancer
   defaults:
     taskTimeout: 20m
-  # Retain: the Prometheus volume holds the fleet's metrics.
+  # Applies to a task a later version of the Stack drops: its application is kept, not removed.
+  # It does not protect anything when this StackInstance is deleted. The fleet's metrics survive
+  # deletion because the bundled Prometheus template keeps its volume; see Remove in the README.
   prunePolicy: Retain

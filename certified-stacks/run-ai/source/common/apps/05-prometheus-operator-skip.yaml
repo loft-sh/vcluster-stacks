@@ -1,0 +1,116 @@
+# This App is step 5 for `installPrometheusOperator: false`.
+# The `prometheus` task selects this App through `templateRef.name`.
+# A StackTemplate task cannot be skipped. This App skips kube-prometheus-stack.
+#
+# Use it when another Stack owns kube-prometheus-stack in `monitoring`. The Fleet Observability GPU
+# cluster Stack does, with tenant monitoring on. Two releases of that chart in one namespace run two
+# Prometheus operators over the same objects, so only one Stack may install it.
+#
+# This App installs no chart. It waits for the Deployment the NVIDIA Run:ai operator looks up by name:
+#   kubectl get deployment kube-prometheus-stack-operator -n monitoring
+# The wait enforces the install order: the owning Stack first, then this Stack. When the Deployment
+# does not become available in time, the task fails and the Job log names the cause.
+apiVersion: management.loft.sh/v1
+kind: App
+metadata:
+  name: runai-step-05-prometheus-operator-skip
+  labels:
+    runai.loft.sh/infra: "true"
+spec:
+  displayName: '[NVIDIA Run:ai Step - 5] Prometheus Operator (skipped, installed by another Stack)'
+  description: Installs no Prometheus operator. Waits for the kube-prometheus-stack-operator Deployment another Stack installs in the monitoring namespace.
+  # The same namespace as the real App: an AppInstance keeps its release namespace when the switch flips.
+  defaultNamespace: monitoring
+  wait: true
+  timeout: 12m
+  config:
+    manifests: |-
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: runai-prometheus-operator-ready
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata:
+        name: runai-prometheus-operator-ready
+      rules:
+        - apiGroups: ["apps"]
+          resources: ["deployments"]
+          resourceNames: ["kube-prometheus-stack-operator"]
+          verbs: ["get"]
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: runai-prometheus-operator-ready
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: Role
+        name: runai-prometheus-operator-ready
+      subjects:
+        - kind: ServiceAccount
+          name: runai-prometheus-operator-ready
+          namespace: {{ .Release.Namespace }}
+      ---
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: runai-prometheus-operator-ready
+      spec:
+        backoffLimit: 0
+        activeDeadlineSeconds: 660
+        template:
+          spec:
+            serviceAccountName: runai-prometheus-operator-ready
+            restartPolicy: Never
+            securityContext:
+              runAsNonRoot: true
+              seccompProfile:
+                type: RuntimeDefault
+            containers:
+              - name: wait
+                # The running Platform's own image, as every other hook Job uses.
+                image: {{ .Values.__image__ | quote }}
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  readOnlyRootFilesystem: true
+                  capabilities:
+                    drop: ["ALL"]
+                resources:
+                  requests:
+                    cpu: 50m
+                    memory: 64Mi
+                  limits:
+                    cpu: 500m
+                    memory: 256Mi
+                env:
+                  - name: HOME
+                    value: /tmp
+                  - name: KUBECACHEDIR
+                    value: /tmp/.kube-cache
+                command: ["sh", "-ec"]
+                args:
+                  - |
+                    command -v kubectl >/dev/null || { echo "missing kubectl; the Platform image must provide it" >&2; exit 1; }
+
+                    # Ten minutes, below the Job deadline, so this message is what the task reports.
+                    for i in $(seq 1 120); do
+                      available="$(kubectl -n {{ .Release.Namespace }} get deployment kube-prometheus-stack-operator \
+                        -o jsonpath='{.status.availableReplicas}' 2>/dev/null || true)"
+                      if [ "${available:-0}" -ge 1 ] 2>/dev/null; then
+                        echo "deployment/kube-prometheus-stack-operator is available in {{ .Release.Namespace }}"
+                        exit 0
+                      fi
+                      sleep 5
+                    done
+                    echo "ERROR: deployment/kube-prometheus-stack-operator is not available in namespace {{ .Release.Namespace }}." >&2
+                    echo "installPrometheusOperator is off, so this Stack expects another Stack to install kube-prometheus-stack there." >&2
+                    echo "Install that Stack first (the Fleet Observability GPU cluster Stack with tenantMonitoring on), or set installPrometheusOperator to true." >&2
+                    exit 1
+                volumeMounts:
+                  - name: tmp
+                    mountPath: /tmp
+            volumes:
+              - name: tmp
+                emptyDir: {}

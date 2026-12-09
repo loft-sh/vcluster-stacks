@@ -142,6 +142,33 @@ The Stack publishes that address as `ingressAddress`. Create DNS records after i
 You can also use a pre-provisioned static IP. Use `domain` with `tlsMode: user-provided` for a
 publicly trusted certificate. See [TLS](#tls).
 
+### Use an existing Prometheus operator
+
+One kube-prometheus-stack per cluster. By default the `prometheus` step installs the chart into `monitoring`
+(operator and CRDs only). When another Stack owns kube-prometheus-stack in that namespace, such as the
+[Fleet Observability](../../fleet-observability/README.md) GPU cluster Stack with tenant monitoring on,
+install that Stack first and set:
+
+```yaml
+parameters:
+  installPrometheusOperator: "false"
+```
+
+The `prometheus` step then installs no chart. It waits up to ten minutes for
+`deployment/kube-prometheus-stack-operator` in `monitoring`, the name the NVIDIA Run:ai operator looks up, and
+fails with that Deployment named when it does not appear.
+
+Both Stacks pin the chart's resource names. If both install the chart, Helm refuses the second install with
+an error of this form on the `prometheus` step (or on the other Stack's monitoring task, when this Stack came
+first):
+
+```
+Unable to continue with install: ClusterRole "kube-prometheus-stack-operator" in namespace "" exists and cannot be imported into the current release: invalid ownership metadata; annotation validation error: key "meta.helm.sh/release-name" must equal "<this release>": current value is "<the other release>"
+```
+
+Set `installPrometheusOperator: "false"` and the step succeeds on its next attempt. This Stack pins chart
+87.17.0 for its own operator; running against another Stack's newer operator and CRDs is not tested.
+
 ## Install with NVIDIA GPU Operator
 
 1. Set `runaiRegistryCredentials` and `storageClass` in `example/stackinstance-from-template.yaml`.

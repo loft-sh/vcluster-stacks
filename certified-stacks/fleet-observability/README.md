@@ -28,7 +28,7 @@ Three StackTemplates and one VirtualClusterTemplate:
 | `fleet-observability-gpu-cluster` | a cluster with GPU nodes | The collector plus NVIDIA GPU Operator (dcgm-exporter with pod attribution and extra DCGM fields), readiness gates, Fleet Intelligence Agent, kube-prometheus-stack with GPU alert rules in `monitoring`, and weekly active health checks. |
 | `fleet-observability-tenant` | creates a cluster | A cluster with both integrations set and the matching Stack installed through `deploy.stacks`. Two switches: `privateNodes` (shared nodes on the control plane cluster, or a private-nodes cluster that waits for nodes) and `gpu` (collector only, or collector plus the GPU exporters). Copy it and set your defaults. |
 
-The Argo CD tasks reference ArgoCDApplicationTemplates that Platform bundles: `fleet-observability-prometheus`, `fleet-observability-grafana`, `cluster-collector`, `fleet-intelligence-agent`. The GPU Operator task carries the bundled `nvidia-gpu-operator` template's Argo CD spec inline, because that template cannot take extra DCGM fields through its parameters; the test script checks the copy against the bundled template. The Stacks add ordering, a shared parameter set, the connector Secret, the readiness gates, tenant monitoring and the health checks. The Apps in `apps/` run either the Platform image (connector, gate, health-check dispatcher) or a chart (kube-prometheus-stack).
+The Argo CD tasks reference ArgoCDApplicationTemplates that Platform bundles: `fleet-observability-prometheus`, `fleet-observability-grafana`, `cluster-collector`, `nvidia-gpu-operator`, `fleet-intelligence-agent`. The GPU Operator task passes parameters only: the driver switch and pin, the kernel module ConfigMap for `profilingForAllUsers`, per-pod attribution on dcgm-exporter and its ServiceMonitor. The DCGM field list, including the nine utilization and error fields the GPU rules and dashboards read, is the bundled template's default. The Stacks add ordering, a shared parameter set, the connector Secret, the readiness gates, tenant monitoring and the health checks. The Apps in `apps/` run either the Platform image (connector, gate, health-check dispatcher) or a chart (kube-prometheus-stack).
 
 ## Requirements
 
@@ -47,7 +47,7 @@ The Argo CD tasks reference ArgoCDApplicationTemplates that Platform bundles: `f
 | `stacktemplate-cluster.yaml` | Collector-only cluster Stack. |
 | `stacktemplate-gpu-cluster.yaml` | Collector, GPU exporters, tenant monitoring and health checks. Its `collector` task is identical to the collector-only Stack. |
 | `virtualclustertemplate.yaml` | Bundled tenant template with the `privateNodes` and `gpu` switches. |
-| `apps/00-connector.yaml` | App: the connector Secret, a pre-install check that refuses a second fleet default, and a ConfigMap the Stack reads as outputs. |
+| `apps/00-connector.yaml` | App: the connector Secret, a pre-install check that refuses a second fleet default, a pre-delete check that refuses removal while clusters are enrolled, and a ConfigMap the Stack reads as outputs. |
 | `apps/01-gpu-gate.yaml` | App: readiness gate Job, adapted from the community NVIDIA GPU Operator stack. |
 | `apps/02-skip-monitoring.yaml` | App: marker ConfigMap for the monitoring tasks when their switch is off. |
 | `apps/03-kube-prometheus-stack.yaml` | App: kube-prometheus-stack chart for the tenant's `monitoring` namespace. |
@@ -80,6 +80,7 @@ The Argo CD tasks reference ArgoCDApplicationTemplates that Platform bundles: `f
 | `grafanaCertSecret` | empty | Existing Grafana TLS Secret. Empty self-signs `grafana-server-tls`. |
 | `fleetObservabilityDashboardUid` | `vcluster-fleet-observability` | Dashboard the Platform Fleet Observability page embeds. |
 | `argoProject` | `default` | Argo CD project for every task. |
+| `allowRemovalWithEnrolledClusters` | `false` | Off refuses to delete the Stack while clusters still report to its connector. On removes it anyway, see Remove. |
 
 Published outputs: `connector`, `gatewayservice` (in-cluster name), `grafanaurl`.
 
@@ -160,13 +161,10 @@ Platform installs these resources from the repo-backed catalog. Use them from **
 
 ### Create a cluster that reports
 
-Most operators already have cluster templates. Making one report to Fleet Observability is three blocks in its `vcluster.yaml` values, and nothing per cluster:
+Most operators already have cluster templates. Once the host Stack has created the fleet default connector, Platform adds the observability integration to every new cluster by itself, so a template needs two blocks in its `vcluster.yaml` values, and nothing per cluster:
 
 ```yaml
 integrations:
-  observability:
-    enabled: true
-    connector: fleet-observability      # the host Stack's connectorId
   argoCD:
     enabled: true
     connector: <your Argo CD connector>
@@ -179,11 +177,26 @@ deploy:
       prunePolicy: Prune
 ```
 
-Shared-node clusters with a `ClusterIP` connector also need the DNS mapping from `virtualclustertemplate.yaml` (`controlPlane.coredns` embedded and `networking.resolveDNS` for the gateway Service). Label the template's `instanceTemplate` with `loft.sh/stacks-sync: "true"` so template syncs carry changes to the entry.
+Platform writes `integrations.observability` with `enabled: true` and the fleet default connector's name into the values of a new cluster that has no `integrations.observability` key. It decides once, when the cluster is created:
 
-With no template of your own, create the cluster from the bundled `fleet-observability-tenant` template, setting `argoConnector` and `gpu`. Either way Platform generates a StackInstance named after the cluster that installs the matching Stack. With the GPU Stack, the Stack installs the GPU Operator itself and waits for a GPU to become schedulable before adding the Fleet Intelligence Agent (observed: Healthy about two minutes after a node with two GPUs joined a private-nodes cluster).
+- Clusters that existed before the connector, or before the Platform upgrade that brought this behavior, are not changed. Add the block to them yourself, see Add observability to existing clusters.
+- To keep a new cluster out, set `integrations.observability.enabled: false` in its values.
+- A cluster that names a connector keeps that connector.
 
-For a fleet, make the template that carries the blocks the project's default (`allowedTemplates[].isDefault`). Provisioning scripts for private nodes must join the node and nothing more: the Stack owns the GPU Operator, and a script that installs it as well fails on a CRD conflict.
+Write the block yourself, as a third one, for existing clusters and to name a connector explicitly:
+
+```yaml
+integrations:
+  observability:
+    enabled: true
+    connector: fleet-observability      # the host Stack's connectorId
+```
+
+Shared-node clusters with a `ClusterIP` connector also need the DNS mapping from `virtualclustertemplate.yaml` (`controlPlane.coredns` embedded and `networking.resolveDNS` for the gateway Service); Platform does not add it. Label the template's `instanceTemplate` with `loft.sh/stacks-sync: "true"` so template syncs carry changes to the entry.
+
+With no template of your own, create the cluster from the bundled `fleet-observability-tenant` template, setting `argoConnector` and `gpu`. It sets the observability block explicitly, so it also works for a connector that is not the fleet default. Either way Platform generates a StackInstance named after the cluster that installs the matching Stack. With the GPU Stack, the Stack installs the GPU Operator itself and waits for a GPU to become schedulable before adding the Fleet Intelligence Agent (observed: Healthy about two minutes after a node with two GPUs joined a private-nodes cluster).
+
+For a fleet, make the template that carries the two blocks the project's default (`allowedTemplates[].isDefault`). Provisioning scripts for private nodes must join the node and nothing more: the Stack owns the GPU Operator, and a script that installs it as well fails on a CRD conflict.
 
 When you create the cluster through the management API rather than the UI, pass every template parameter; a missing `connector` fails validation with "connector is required when observability is enabled":
 
@@ -211,7 +224,7 @@ Until the host Stack has created the connector, the cluster reports the conditio
 
 ### Add observability to existing clusters
 
-Clusters created from a template follow that template, and the Platform UI edits the template, not the cluster. So the fleet-wide path is: add the three blocks from the previous section to your template, then sync it to its clusters. Every synced cluster receives credentials and its own StackInstance, and clusters created later get them at creation.
+Clusters created from a template follow that template, and the Platform UI edits the template, not the cluster. Platform adds the observability integration only to new clusters, so existing ones need it written out. The fleet-wide path is: add all three blocks from the previous section (`integrations.observability`, `integrations.argoCD` and `deploy.stacks`) to your template, then sync it to its clusters. Every synced cluster receives credentials and its own StackInstance, and clusters created later get them at creation.
 
 For a single cluster with inline values (no template), add the same blocks to its `vcluster.yaml` and apply; Platform creates the StackInstance from the `deploy.stacks` entry. Confirm the delivered Secret inside the cluster:
 
@@ -286,6 +299,23 @@ The GPU monitoring dashboard is provisioned there and, as a fleet-wide copy, in 
 
 Who can open the tenant Grafana: it has no SSO, anonymous access or self sign-up (chart defaults), and its Service is `ClusterIP`, so it is reachable only through a port-forward or an ingress you add. Out of the box one account exists, `admin`, and whoever can read the grafana Secret in `monitoring` (or knows `grafanaAdminPassword`) can sign in as it. To give other people access, sign in as `admin` and create their users under Administration, Users and access, Users; new users join the main organization as Editors (`auto_assign_org_role`), and an admin can change a user's role there. People also need Kubernetes access that allows `port-forward` to the Grafana Service in `monitoring`, unless you expose it.
 
+### Next to the Run:ai Stack
+
+One kube-prometheus-stack per cluster. This Stack owns it in `monitoring`, and the certified Run:ai Stacks use it:
+
+1. Install the GPU Stack first, with `tenantMonitoring` on. Its chart resources carry fixed names, so the operator Deployment is `kube-prometheus-stack-operator`, the name the Run:ai operator looks up.
+2. Install the Run:ai Stack with `installPrometheusOperator` set to `"false"`. Its `prometheus` task then installs no chart and waits up to ten minutes for that Deployment, which enforces the order.
+
+With `installPrometheusOperator` left on, both Stacks try to install the chart under the same names, and Helm refuses whichever comes second. The failing task (`monitoring` here, `prometheus` in the Run:ai Stack) reports an error of this form:
+
+```
+Unable to continue with install: ClusterRole "kube-prometheus-stack-operator" in namespace "" exists and cannot be imported into the current release: invalid ownership metadata; annotation validation error: key "meta.helm.sh/release-name" must equal "<this release>": current value is "<the other release>"
+```
+
+The resource it names can differ; the cause is the same. Set `installPrometheusOperator` to `"false"` on the Run:ai Stack, or turn `tenantMonitoring` off here and let Run:ai keep its own operator.
+
+Not tested on a cluster: the Run:ai Stack pins chart 87.17.0 for its own operator and this Stack installs 92.17.0, so Run:ai runs against a newer Prometheus operator and newer CRDs than it ships with.
+
 Fleet-level alerting (rules on the control plane Grafana over every cluster) is not part of this Stack: the Platform query proxy that Grafana reads through authenticates the signed-in user, so server-side rule evaluation has no identity. See Engineering handover.
 
 ## Active health checks
@@ -344,27 +374,50 @@ The Stack pins the operator-managed driver to 595.91.07; a preinstalled driver s
 
 When Platform syncs a new catalog release, it replaces the catalog-managed resources. A StackInstance resolves its StackTemplate on every reconciliation, so changed defaults reach existing StackInstances that do not set that parameter themselves. Templates and StackInstances that pass the parameter keep their values. This is the opposite of a hand-made Argo CD application, which keeps the parameter values it was created with. Chart versions are parameters with pinned defaults; set them on the StackInstance to move a cluster ahead of the catalog.
 
+Upgrading from a release of this Stack that did not pin the kube-prometheus-stack names renames the tenant monitoring resources: the operator, Prometheus and Alertmanager move from release-derived names to `kube-prometheus-stack-*`, and their pods are replaced. The tenant Prometheus has no persistent volume, so its history (10 days at most) starts over. Fleet metrics on the control plane cluster are not affected. Grafana, node-exporter and kube-state-metrics keep their names.
+
 Customized copies of the templates do not receive catalog updates. To customize, copy the StackTemplate under a new name and remove the `vcluster.com/certified` annotation.
 
 ## Remove
 
 Clusters: delete the StackInstance, or delete the cluster. The collector and the GPU Applications are pruned. The `gpu-operator` and `fleet-intelligence` namespaces remain.
 
-Control plane cluster: delete the host StackInstance. The connector Secret is removed with the `connector` App, and Platform removes the gateway, its LoadBalancer and the Grafana datasources within about 30 seconds. Argo CD prunes Prometheus and Grafana; the Prometheus volume follows the chart's persistence settings. Two things stay behind: the `grafana-cert-bootstrap` and `metrics-backend-cert-bootstrap` AppInstances the bundled templates create in `p-default` (delete them to remove the self-signed Secrets), and the connector check hook's ServiceAccount, Role, RoleBinding and finished Job in the Platform namespace, which the next install replaces. Delete the clusters' StackInstances first; their collectors cannot write once the gateway is gone.
+Control plane cluster: delete the clusters' StackInstances and take the clusters off the connector first, then delete the host StackInstance.
+
+Removal is refused while clusters remain enrolled. Before the connector is removed, a check Job lists every cluster whose `vcluster.yaml` enables `integrations.observability` with this connector, and fails when it finds one. The StackInstance then stays in phase `Deleting`. Its task list does not show the failure (observed: every task still reads Healthy); the Job log names the clusters, and the Platform log repeats `Job/vcluster-platform/fleet-observability-connector-removal-check not ready. status: Failed` on each retry:
+
+```bash
+kubectl -n vcluster-platform logs job/fleet-observability-connector-removal-check
+```
+
+Delete those clusters or set `integrations.observability.enabled: false` on them, and Platform's next uninstall attempt passes (it retries within a minute or two).
+
+To remove the Stack with clusters still enrolled, set `allowRemovalWithEnrolledClusters` to `"true"` on the StackInstance, wait for it to reconcile, then delete it; those clusters stop reporting. Set it before you delete: the check runs from the release as it was last deployed, so a value changed on a StackInstance that is already in deletion never reaches it (observed).
+
+Limits of the check:
+
+- It holds the deletion for one hour. Platform retries the uninstall that long, then gives up, reports the `connector` release as orphaned and goes on to remove the backend. The connector Secret and the gateway then remain without a backend behind them. Real deletion protection is tracked in ENGAPPS-1291.
+- It guards the `connector` task. Platform removes a Stack's tasks in reverse dependency order, so Grafana and the dashboards are removed before the check runs, and the backend only after the connector is gone. While the check holds, clusters keep writing metrics but the fleet Grafana is down, and a StackInstance in deletion cannot be brought back. Take the clusters off the connector before deleting.
+- It reads the values Platform last rendered for each cluster. A cluster that is itself being deleted counts until it is gone.
+
+What removal leaves:
+
+- The connector Secret is removed with the `connector` App, and Platform removes the gateway, its LoadBalancer and the Grafana datasources within about 30 seconds. Argo CD prunes Prometheus and Grafana.
+- **Historical metrics are kept.** The bundled Prometheus template marks its volume so Argo CD does not delete it: the PVC `prom-prometheus-server` in the Platform namespace survives, and a reinstall of the host Stack uses it again. `prunePolicy` on the StackInstance does not do this: it only decides what happens to a task that is dropped from the Stack while the StackInstance lives.
+- Purging the metrics is a separate, deliberate step: an admin deletes the PVC after the Stack is gone (`kubectl -n vcluster-platform delete pvc prom-prometheus-server`). The retention period and who approves a purge are not defined yet, see Engineering handover.
+- The `grafana-cert-bootstrap` and `metrics-backend-cert-bootstrap` AppInstances the bundled templates create in `p-default` (delete them to remove the self-signed Secrets), and the install check hook's ServiceAccount, Role, RoleBinding and finished Job in the Platform namespace, which the next install replaces. The removal check deletes its own ServiceAccount, ClusterRole, ClusterRoleBinding and Job once it passes.
 
 ## Engineering handover
 
 Open questions for the Platform and vCluster teams, found while building and testing this Stack. Each is something the Stack works around today.
 
 - **Fleet-level alerting.** The query proxy authenticates the signed-in user's cookie, so the control plane Grafana cannot evaluate alert rules server-side. A service identity for the proxy, or alert evaluation in the gateway, would allow fleet-wide rules; until then alerting is per cluster.
-- **Bundled `nvidia-gpu-operator` template, DCGM injection.** Expose `dcgm.env` so `DCGM_ENABLE_INJECTION_APIS=1` can be set for fault-injection tests on real hardware.
-- **Bundled `nvidia-gpu-operator` template.** A DCGM field-list parameter (or this Stack's nine extra fields in its default list and the ServiceMonitor on) would let this Stack stop carrying the operator's Argo CD spec inline.
 - **Bundled `fleet-observability-prometheus` and `fleet-observability-grafana`.** Rule files and Alertmanager on the backend, and `sidecar.alerts` plus an Editor group on Grafana, so fleet dashboards and rules can be provisioned from ConfigMaps and operators can edit.
 - **`platformHost`.** The certified-stack loader could fill it from `LOFT_HOST` as the bundled Grafana template does, and the Fleet Observability page could offer an Install action that creates the host StackInstance.
 - **Argo CD registration of the control plane cluster** goes through the Platform proxy URL; on a loft.host tunnel that takes the tunnel down. An in-cluster registration option would remove the only operational hazard the host Stack has.
 - **Collector behavior.** kubelet and cAdvisor scrapes fail on shared-node clusters, and collectors keep a stale gateway endpoint and CA after a Secret refresh until restarted. A shared-node collector also cannot reach a `ClusterIP` connector without the template's DNS mapping; the delivered endpoint could instead be an address the cluster can resolve.
-- **Integrations by default.** Observability and Argo CD still have to be switched on in every cluster template. With a fleet default connector present, Platform could enable `integrations.observability` for new clusters (and the project could carry `deploy.stacks` defaults), leaving operators nothing to add to their templates.
-- **Run:ai collision.** The certified Run:ai Stack also installs kube-prometheus-stack into `monitoring`; a cluster running both needs one Platform-owned monitoring task.
+- **Retention and purge of fleet metrics.** Historical metrics survive removal of the host Stack until someone deletes the volume. Product and security still have to define the retention period and who approves a purge; until then a purge is an admin deleting the PVC, see Remove.
+- **Removal protection.** The host Stack's removal check is a Helm hook, which Platform stops waiting for after an hour. ENGAPPS-1291 replaces it with deletion protection in Platform.
 - **Health checks that need more than a Stack.** Pairwise `ib_write_bw` across nodes, TinyMeg2 and Megatron convergence, dmesg and syslog shipping (Promtail), and a results exporter instead of Job status.
 
 ## Known limitations
@@ -379,7 +432,8 @@ Open questions for the Platform and vCluster teams, found while building and tes
 - **Collectors read the delivered endpoint and CA once, at start.** Platform refreshes the `metrics-writer` Secret when the gateway's address or certificate changes, for example after the host Stack is reinstalled, but a running collector keeps the old values (the token is re-read on every request). Restart the collectors in every cluster after such a change: `kubectl -n observability rollout restart daemonset/otel-daemon-agent deployment/otel-deploy`. The symptom is `Exporting failed` in the collector log while the gateway shows no denied requests.
 - **Delivery to a cluster created before the host Stack takes up to ten minutes.** The cluster's delivery loop backs off to its ten-minute interval after Platform refuses a connector that does not exist yet. The collector StackInstance can report Degraded on its task deadline meanwhile; it returns to Healthy on its own once the Secret arrives and the collector pods start (observed: Secret delivered about five minutes after the gateway came up, StackInstance Healthy about seven minutes later).
 - **kubelet and cAdvisor scrapes fail on shared-node clusters.** The bundled collector's per-node jobs target the node by name on port 10250, and a shared-node cluster cannot resolve the control plane cluster's node names. Node-level CPU, memory and filesystem still arrive through the collector's host metrics preset. The `vcluster-etcd` job also logs scrape failures on clusters that do not use etcd as the backing store; the `vcluster-kine` job covers them. Both are bundled-template behaviors, not Stack parameters.
-- **Tenant monitoring is per cluster and sized small.** Prometheus requests 100m CPU and 512Mi, Grafana 50m and 128Mi, retention 10 days. A GPU cluster running the Run:ai Stack gets a second kube-prometheus-stack in the same namespace; turn `tenantMonitoring` off there.
+- **Tenant monitoring is per cluster and sized small.** Prometheus requests 100m CPU and 512Mi, Grafana 50m and 128Mi, retention 10 days. Next to the Run:ai Stack only one of the two may install kube-prometheus-stack, see Next to the Run:ai Stack.
+- **Two GPU Operators next to the Run:ai Stack.** The Run:ai Stacks also install a GPU Operator into `gpu-operator`. This Stack does not coordinate with it.
 - **The health-check images are pinned, three of them community-maintained.** `dcgmi diag` uses NVIDIA's DCGM image; nccl-tests and perftest come from CoreWeave's public image; gpu-burn from oguzpastirmaci/gpu-burn; nvbandwidth from slapshin/nvbw, a build of NVIDIA/nvbandwidth, because NVIDIA publishes no nvbandwidth image. All are App parameters for operators with their own registry.
 - **No automatic cordon on passive GPU faults.** The Stack alerts on XID, ECC, PCIe and thermal signals and cordons only nodes that fail an active check. This Stack does not install NVSentinel, which cordons a node on a detected fault. Install the [NVSentinel Stack](../nvsentinel/README.md) on the GPU cluster for that.
 - **DCGM volatile single-bit ECC can disappear while the exporter is healthy.** On one H100 PCIe node with the operator-managed 580.126.20 driver, DCGM 4.5.2 and dcgm-exporter 4.5.3-4.8.2, `DCGM_FI_DEV_ECC_SBE_VOL_TOTAL` vanished after two 15-second samples following a DCGM restart, while double-bit ECC stayed present. The same images with the host-preinstalled 595.91.07 driver reported it continuously. An extra `dcgmi dmon -e 310 -c 3` watch temporarily restored the series until the next DCGM restart; it is not a fix. The Stack now pins the operator-managed driver to 595.91.07 as a test candidate, but this has not yet been verified with an operator-managed driver and a fresh DCGM restart. The trigger within DCGM and the effect of driver source versus version remain unverified. `GpuDcgmMetricMissing` makes the drop visible but cannot restore the ECC alert while this field is absent.
@@ -392,6 +446,12 @@ Open questions for the Platform and vCluster teams, found while building and tes
 ./certified-stacks/fleet-observability/test-certified-manifests.sh
 ```
 
-Needs Python 3 with PyYAML and Helm. The script checks parameter wiring across the StackTemplates, Apps, tenant templates and examples, the task graph, timeouts, that every bundled template is called only with parameters it declares, and renders both Apps through `helm template` with the values the Stacks pass. CI runs this script; the catalog CI job validates `stack.json`. The workflow's default server-side dry run uses Platform 4.12 and does not validate this Stack against Platform 5.1.
+Needs Python 3 with PyYAML and Helm; with `jq` installed it also runs the removal check's Job script against fixtures. The script checks parameter wiring across the StackTemplates, Apps, tenant templates and examples, the task graph, timeouts, that every bundled template is called only with parameters it declares, and renders both Apps through `helm template` with the values the Stacks pass. CI runs this script; the catalog CI job validates `stack.json`. The workflow's default server-side dry run uses Platform 4.12 and does not validate this Stack against Platform 5.1.
+
+CI has no loft-enterprise checkout, so one check runs only locally: that the bundled `nvidia-gpu-operator` template declares every parameter the `gpuoperator` task passes and that its default DCGM field list carries the fields this Stack needs. Run it when either side changes:
+
+```bash
+LOFT_ENTERPRISE_PATH=<loft-enterprise checkout> ./certified-stacks/fleet-observability/test-certified-manifests.sh
+```
 
 Before proposing changes, test on a non-production Platform 5.1.0 or later: install, create a cluster from the tenant template, query metrics through the gateway, update a parameter, and delete the cluster.

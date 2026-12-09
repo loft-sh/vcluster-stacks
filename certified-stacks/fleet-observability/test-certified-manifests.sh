@@ -39,7 +39,8 @@ PREFIX = "fleet-observability"
 STACKS = {"fleet-observability-host", "fleet-observability-cluster", "fleet-observability-gpu-cluster"}
 PARAM_TYPES = {"string", "multiline", "boolean", "number", "password"}
 SKIP_PREFIX = "fleet-observability-skip-"
-# The inline GPU Operator task is a copy of this bundled template with extra DCGM fields.
+# The GPU Operator task references this bundled template. Its default DCGM field list must carry
+# the fields below: the GPU rules and dashboards read them.
 BUNDLED_GPU_OPERATOR = "pkg/defaults/argocdtemplates/gpu/nvidia-gpu-operator.yaml"
 REQUIRED_DCGM_FIELDS = {"DCGM_FI_PROF_SM_ACTIVE", "DCGM_FI_PROF_SM_OCCUPANCY", "DCGM_FI_DEV_ECC_SBE_VOL_TOTAL", "DCGM_FI_DEV_ECC_DBE_VOL_TOTAL", "DCGM_FI_PROF_NVLINK_RX_BYTES", "DCGM_FI_PROF_NVLINK_TX_BYTES", "DCGM_FI_DEV_NVLINK_ERROR_DL_CRC", "DCGM_FI_DEV_NVLINK_ERROR_DL_RECOVERY", "DCGM_FI_DEV_NVLINK_ERROR_DL_REPLAY"}
 
@@ -50,7 +51,7 @@ BUNDLED = {
     "fleet-observability-prometheus": {"destinationNamespace", "prometheusStorageSize", "metricsBackendTLSSecret", "version", "repoURL", "project", "resources"},
     "fleet-observability-grafana": {"destinationNamespace", "platformHost", "grafanaAdminGroup", "grafanaCertSecret", "version", "repoURL", "project", "resources"},
     "cluster-collector": {"destinationNamespace", "project", "gatewaySecretName", "otlpCaData", "collectionInterval", "collectLogs", "bearerToken", "otelDaemonResources", "otelDeployResources"},
-    "nvidia-gpu-operator": {"destinationNamespace", "project", "version", "repoURL", "releaseName", "chart", "operatorDefaultRuntime", "driverEnabled", "driverVersion", "toolkitEnabled", "devicePluginEnabled", "cdiEnabled", "migManagerEnabled", "migStrategy", "dcgmEnabled", "dcgmVersion", "dcgmExporterEnabled", "dcgmExporterVersion", "dcgmExporterServiceMonitorEnabled", "dcgmExporterEnablePodLabels", "dcgmExporterEnablePodUID", "dcgmExporterCustomMetricsEnabled", "nfdEnabled", "gfdEnabled", "nodeStatusExporterEnabled"},
+    "nvidia-gpu-operator": {"destinationNamespace", "project", "version", "repoURL", "releaseName", "chart", "operatorDefaultRuntime", "driverEnabled", "driverVersion", "toolkitEnabled", "devicePluginEnabled", "cdiEnabled", "migManagerEnabled", "migStrategy", "dcgmEnabled", "dcgmVersion", "dcgmExporterEnabled", "dcgmExporterVersion", "dcgmExporterServiceMonitorEnabled", "dcgmExporterEnablePodLabels", "dcgmExporterEnablePodUID", "dcgmExporterCustomMetricsEnabled", "nfdEnabled", "gfdEnabled", "nodeStatusExporterEnabled", "driverKernelModuleConfigName", "dcgmEnv"},
     "fleet-intelligence-agent": {"destinationNamespace", "project", "version", "repoURL", "releaseName", "chart", "imageRepository", "imageTag", "dcgmURL"},
 }
 # Namespaces the bundled collector scrapes by name. A GPU task must not move its component.
@@ -280,14 +281,6 @@ for path in stack_files:
                     errors.append(f"{twhere}: inline tasks are rendered by the Stack without .Values.loft and cannot carry $ variables")
                 for used in values_refs(text) - parameters:
                     errors.append(f"{twhere}: inline template uses .Values.{used}, which the StackTemplate does not declare")
-                if task["name"] == "gpuoperator":
-                    values = ((ispec.get("source") or {}).get("helm") or {}).get("values", "")
-                    missing = REQUIRED_DCGM_FIELDS - dcgm_fields(values)
-                    if missing:
-                        errors.append(f"{twhere}: the DCGM field list lacks {sorted(missing)}")
-                    if "serviceMonitor" not in values:
-                        errors.append(f"{twhere}: the inline GPU Operator must render the dcgm-exporter ServiceMonitor switch")
-                    stacks.setdefault("_gpuoperator", {})["spec"] = ispec
             continue
         for variable, value in params.items():
             for used in values_refs(value) - parameters:
@@ -347,27 +340,30 @@ for path in stack_files:
             errors.append(f"{where}: published output {published['name']} reads undeclared {src['task']}.{src['output']}")
     stacks[name] = {"parameters": parameters, "required": {p["variable"] for p in spec.get("parameters") or [] if p.get("required") and "defaultValue" not in p}, "defaults": {p["variable"]: p.get("defaultValue") for p in spec.get("parameters") or []}, "tasks": tasks}
 
-gpuoperator = stacks.pop("_gpuoperator", None)
 if set(stacks) != STACKS:
     errors.append(f"expected StackTemplates {sorted(STACKS)}, found {sorted(stacks)}")
 
-# The inline GPU Operator task must stay a superset of the bundled template: same chart, the
-# bundled field list plus ours. Checked against a loft-enterprise checkout when given.
+# The GPU Operator task depends on the bundled template for everything it does not pass: the
+# template must declare every parameter the task sets, and its default DCGM field list must carry
+# the fields the GPU rules and dashboards read. Checked against a loft-enterprise checkout when
+# given; CI does not set the variable.
+gpu_task = next((t for t in stacks.get("fleet-observability-gpu-cluster", {}).get("tasks", []) if t["name"] == "gpuoperator"), None)
+if gpu_task is None or (gpu_task.get("argoCDApplication", {}).get("templateRef") or {}).get("name") != "nvidia-gpu-operator":
+    errors.append("stacktemplate-gpu-cluster.yaml task gpuoperator: must reference the bundled nvidia-gpu-operator template")
 enterprise = os.environ.get("LOFT_ENTERPRISE_PATH")
-if enterprise and gpuoperator:
+if enterprise and gpu_task:
     bundled = yaml.safe_load((Path(enterprise) / BUNDLED_GPU_OPERATOR).read_text())
-    bspec = bundled["spec"]["template"]["spec"]
-    bparams = {p["variable"]: p.get("defaultValue") for p in bundled["spec"]["parameters"]}
-    ours = gpuoperator["spec"]
-    if (ours.get("source") or {}).get("repoURL") != bparams.get("repoURL") or (ours.get("source") or {}).get("chart") != bparams.get("chart"):
-        errors.append("drift: the inline GPU Operator task's chart source differs from the bundled template")
-    bundled_fields = dcgm_fields(bspec["source"]["helm"]["values"])
-    ours_fields = dcgm_fields(((ours.get("source") or {}).get("helm") or {}).get("values", ""))
-    if not bundled_fields <= ours_fields:
-        errors.append(f"drift: the inline GPU Operator task lacks bundled DCGM fields {sorted(bundled_fields - ours_fields)}")
-    if ((ours.get("source") or {}).get("helm") or {}).get("releaseName") != bparams.get("releaseName"):
-        errors.append("drift: the inline GPU Operator task's release name differs from the bundled template")
-    print("ok drift check of the inline GPU Operator task against", BUNDLED_GPU_OPERATOR)
+    declared = {p["variable"] for p in bundled["spec"]["parameters"]}
+    undeclared = set(gpu_task["argoCDApplication"].get("parameters") or {}) - declared
+    if undeclared:
+        errors.append(f"drift: the bundled nvidia-gpu-operator template does not declare {sorted(undeclared)}, which the gpuoperator task passes")
+    unlisted = BUNDLED["nvidia-gpu-operator"] - declared
+    if unlisted:
+        errors.append(f"drift: BUNDLED lists nvidia-gpu-operator parameters the bundled template does not declare: {sorted(unlisted)}")
+    missing = REQUIRED_DCGM_FIELDS - dcgm_fields(bundled["spec"]["template"]["spec"]["source"]["helm"]["values"])
+    if missing:
+        errors.append(f"drift: the bundled nvidia-gpu-operator default DCGM field list lacks {sorted(missing)}")
+    print("ok drift check of the gpuoperator task against", BUNDLED_GPU_OPERATOR)
 
 # The collector task must be identical in both cluster Stacks so the GPU variant is a superset.
 if {"fleet-observability-cluster", "fleet-observability-gpu-cluster"} <= set(stacks):
@@ -689,6 +685,10 @@ done
 # Renders the Stack never produces with its own values: an App installed on its own (no values,
 # so only the template guards apply), each Alertmanager receiver type, and the profiling switch.
 python3 - "$root" "$work" <<'CASES'
+import json
+import os
+import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -768,12 +768,25 @@ if docs:
     on = [c for c in ("kubeScheduler", "kubeControllerManager", "kubeEtcd", "kubeProxy") if (docs[0].get(c) or {}).get("enabled") is not False]
     if on:
         failed.append(f"control plane: {on} must be disabled, or their targets stay down and their alerts always fire")
-print("ok kube-prometheus-stack skips the control plane components a cluster cannot scrape")
+    # One kube-prometheus-stack per cluster: the Run:ai Stack finds the operator Deployment by
+    # this name, and Helm refuses a second install that pins the same names.
+    if docs[0].get("fullnameOverride") != "kube-prometheus-stack":
+        failed.append(f"kube-prometheus-stack: fullnameOverride must be kube-prometheus-stack, found {docs[0].get('fullnameOverride')!r}")
+print("ok kube-prometheus-stack skips the control plane components a cluster cannot scrape and pins its resource names")
 
-# Profiling for all users: the App's ConfigMap and the inline GPU Operator values agree.
+# The gpuoperator task's parameters, rendered as the Stack renders them. Profiling for all users:
+# the driverconfig App's ConfigMap and the name the task passes to the bundled template agree.
 driver = app("apps/07-gpu-driver-config.yaml")["config"]["manifests"]
 gpu_task = next(t for t in yaml.safe_load((root / "stacktemplate-gpu-cluster.yaml").read_text())["spec"]["tasks"] if t["name"] == "gpuoperator")
-operator_values = gpu_task["argoCDApplication"]["template"]["spec"]["source"]["helm"]["values"]
+operator_params = "\n".join(f"{k}: '{v}'" for k, v in gpu_task["argoCDApplication"]["parameters"].items())
+
+
+def operator(name, **switches):
+    values = {"profilingForAllUsers": "false", "driverPreinstalled": "false", "tenantMonitoring": "true", "argoProject": "default", "gpuOperatorVersion": "v0", **switches}
+    rendered = render(f"operator-{name}", operator_params, values)
+    return rendered[0] if rendered else {}
+
+
 for on in (False, True):
     switch = "true" if on else "false"
     docs = render(f"driver-{switch}", driver, {"profilingForAllUsers": switch})
@@ -783,15 +796,128 @@ for on in (False, True):
         failed.append(f"driver config on: nvidia.conf must hold only NVreg_RestrictProfilingToAdminUsers=0 (the driver container adds 'options nvidia'), found {data}")
     if not on and "nvidia.conf" in data:
         failed.append("driver config off: must not carry nvidia.conf")
-    rendered = render(f"operator-{switch}", operator_values, {"profilingForAllUsers": switch, "driverPreinstalled": "false", "tenantMonitoring": "true"})
-    operator_driver = (rendered[0] if rendered else {}).get("driver") or {}
-    if operator_driver.get("version") != "595.91.07":
-        failed.append(f"GPU Operator must pin driver 595.91.07, found {operator_driver.get('version')!r}")
-    name = operator_driver.get("kernelModuleConfig", {}).get("name")
+    params = operator(f"profiling-{switch}", profilingForAllUsers=switch)
+    if params.get("driverVersion") != "595.91.07":
+        failed.append(f"GPU Operator must pin driver 595.91.07, found {params.get('driverVersion')!r}")
+    name = params.get("driverKernelModuleConfigName")
     expected = cm.get("metadata", {}).get("name") if on else ""
     if name != expected:
-        failed.append(f"GPU Operator values with profilingForAllUsers={switch}: kernelModuleConfig.name is {name!r}, expected {expected!r}")
-print("ok profilingForAllUsers wires the kernel module ConfigMap into the GPU Operator")
+        failed.append(f"gpuoperator task with profilingForAllUsers={switch}: driverKernelModuleConfigName is {name!r}, expected {expected!r}")
+# Bundled defaults this Stack overrides: per-pod attribution, and the driver and ServiceMonitor
+# switches. Parameter values are strings; the bundled template takes "true" and "false".
+for name, switches, expected in (
+    ("defaults", {}, {"driverEnabled": "true", "dcgmExporterServiceMonitorEnabled": "true"}),
+    ("driver-preinstalled", {"driverPreinstalled": "true"}, {"driverEnabled": "false"}),
+    ("no-tenant-monitoring", {"tenantMonitoring": "false"}, {"dcgmExporterServiceMonitorEnabled": "false"}),
+):
+    params = operator(name, **switches)
+    for key, value in {"dcgmExporterEnablePodLabels": "true", "dcgmExporterEnablePodUID": "true", **expected}.items():
+        if params.get(key) != value:
+            failed.append(f"gpuoperator task ({name}): {key} is {params.get(key)!r}, expected {value!r}")
+print("ok the gpuoperator task passes the driver pin, the kernel module ConfigMap and the dcgm-exporter switches")
+
+# Removal policy: deleting the host Stack is refused while clusters remain enrolled. The connector
+# App's pre-delete hook Job lists the clusters whose values enable integrations.observability with
+# this connector; allowRemovalWithEnrolledClusters is the override.
+connector = app("apps/00-connector.yaml")["config"]["manifests"]
+host = yaml.safe_load((root / "stacktemplate-host.yaml").read_text())["spec"]
+override = next((p for p in host["parameters"] if p["variable"] == "allowRemovalWithEnrolledClusters"), {})
+if override.get("type") != "boolean" or override.get("defaultValue") != "false":
+    failed.append("stacktemplate-host.yaml: allowRemovalWithEnrolledClusters must be a boolean parameter that defaults to \"false\"")
+passed = next(t for t in host["tasks"] if t["name"] == "connector")["app"]["parameters"].get("allowRemovalWithEnrolledClusters", "")
+if ".Values.allowRemovalWithEnrolledClusters" not in passed:
+    failed.append("stacktemplate-host.yaml task connector: must pass allowRemovalWithEnrolledClusters to the connector App")
+
+
+def removal(name, values):
+    docs = render(name, connector, {"__image__": "img", "platformHost": "https://platform.example.com", **values})
+    by_kind = {d["kind"]: d for d in docs if d["metadata"]["name"] == "fleet-observability-connector-removal-check"}
+    for kind in ("ServiceAccount", "ClusterRole", "ClusterRoleBinding", "Job"):
+        if (by_kind.get(kind, {}).get("metadata", {}).get("annotations") or {}).get("helm.sh/hook") != "pre-delete":
+            failed.append(f"{name}: the connector App must render a pre-delete {kind} named fleet-observability-connector-removal-check")
+            return None, None
+    check = next(d for d in docs if d["kind"] == "Job" and d["metadata"]["name"] == "fleet-observability-connector-check")
+    job = by_kind["Job"]
+    container = job["spec"]["template"]["spec"]["containers"][0]
+    if job["spec"].get("backoffLimit") != 0 or container["image"] != check["spec"]["template"]["spec"]["containers"][0]["image"]:
+        failed.append(f"{name}: the removal check Job needs backoffLimit 0 and the Platform image of the install check")
+    if job["spec"]["template"]["spec"].get("serviceAccountName") != by_kind["ServiceAccount"]["metadata"]["name"]:
+        failed.append(f"{name}: the removal check Job must run as its own ServiceAccount")
+    # Clusters live in every project namespace, so the grant is cluster-wide; keep it to one verb.
+    if by_kind["ClusterRole"]["rules"] != [{"apiGroups": ["storage.loft.sh"], "resources": ["virtualclusterinstances"], "verbs": ["list"]}]:
+        failed.append(f"{name}: the removal check ClusterRole may only list virtualclusterinstances, found {by_kind['ClusterRole']['rules']}")
+    subject = by_kind["ClusterRoleBinding"]["subjects"][0]
+    if (subject["name"], subject["namespace"]) != (by_kind["ServiceAccount"]["metadata"]["name"], by_kind["ServiceAccount"]["metadata"]["namespace"]):
+        failed.append(f"{name}: the ClusterRoleBinding must bind the removal check ServiceAccount")
+    # hook-succeeded on the RBAC objects too: a finished removal must not leave a ServiceAccount
+    # that can read every cluster's values.
+    for kind, doc in by_kind.items():
+        if doc["metadata"]["annotations"].get("helm.sh/hook-delete-policy") != "before-hook-creation,hook-succeeded":
+            failed.append(f"{name}: removal check {kind} must be deleted before re-creation and after a successful removal")
+    return container["args"][0], {e["name"]: e["value"] for e in container["env"]}
+
+
+script, env = removal("removal-default", {})
+allow_script, allow_env = removal("removal-override", {"allowRemovalWithEnrolledClusters": "true"})
+if script and allow_script:
+    if env.get("ALLOW_REMOVAL") != "false" or allow_env.get("ALLOW_REMOVAL") != "true":
+        failed.append(f"removal check: ALLOW_REMOVAL must follow allowRemovalWithEnrolledClusters, found {env.get('ALLOW_REMOVAL')!r} and {allow_env.get('ALLOW_REMOVAL')!r}")
+    # The override exits before the Job touches the API.
+    out = subprocess.run(["sh", "-c", allow_script], env={"PATH": "/usr/bin:/bin", **allow_env}, capture_output=True, text=True)
+    if out.returncode != 0:
+        failed.append(f"removal check with the override on must exit 0, exited {out.returncode}: {out.stderr.strip()}")
+
+    # The match. A cluster's values are a YAML string; these are the shapes it has to read.
+    # same-instance values are from a cluster created by the fleet-observability-tenant template.
+    fixtures = {
+        "p-default/block-style": 'integrations:\n  observability:\n    enabled: true\n    connector: "fleet-observability"\n  argoCD:\n    enabled: true\n',
+        "p-default/flow-style": "integrations: {observability: {enabled: true, connector: fleet-observability}}\n",
+        "p-default/comments": "# integrations off\nintegrations:\n  observability:   # reports to the fleet\n    connector: fleet-observability # default\n    enabled: true\n",
+        "p-a/same-instance": 'controlPlane:\n  coredns:\n    enabled: true\n    embedded: true\n\nnetworking:\n  resolveDNS:\n    - service: "vcluster-platform/gateway-fleet-observability"\n      target:\n        hostService: "vcluster-platform/gateway-fleet-observability"\n\nintegrations:\n  observability:\n    enabled: true\n    connector: "fleet-observability"\n  argoCD:\n    enabled: true\n    connector: "argocd"\n',
+        "p-default/disabled": "integrations:\n  observability:\n    enabled: false\n    connector: fleet-observability\n",
+        "p-default/other-connector": "integrations:\n  observability:\n    enabled: true\n    connector: fleet-observability-2\n",
+        "p-default/commented-out": "integrations:\n  argoCD:\n    enabled: true\n#  observability:\n#    enabled: true\n#    connector: fleet-observability\n",
+        "p-default/mentions-only": 'networking:\n  resolveDNS:\n    - service: "vcluster-platform/gateway-fleet-observability"\n',
+        "p-default/no-values": "",
+    }
+    expected = ["p-default/block-style", "p-default/flow-style", "p-default/comments", "p-a/same-instance"]
+    match = re.search(r"<<'TEMPLATE'\n(.*?)\nTEMPLATE\n", script, re.S)
+    if not match:
+        failed.append("removal check: the Job script must write its helm template from a TEMPLATE heredoc")
+    else:
+        docs = render("removal-match", match.group(1), {"connectorId": "fleet-observability", "clusters": [{"name": k, "values": v} for k, v in fixtures.items()]})
+        got = (docs[0].get("enrolled") if docs else "").split()
+        if got != expected:
+            failed.append(f"removal check: expected enrolled clusters {expected}, found {got}")
+    # The whole Job script, with kubectl replaced by the fixtures as VirtualClusterInstances: one
+    # with rendered template values in status, one with inline values in spec. Needs jq, as the
+    # Platform image has; skipped without it.
+    if shutil.which("jq"):
+        bin_dir, tmp = work / "removal-bin", work / "removal-tmp"
+        bin_dir.mkdir()
+        items = []
+        for i, (key, values) in enumerate(fixtures.items()):
+            namespace, name = key.split("/")
+            item = {"metadata": {"namespace": namespace, "name": name}, "spec": {}, "status": {}}
+            if i % 2:
+                item["spec"] = {"template": {"helmRelease": {"values": values}}}
+            else:
+                item["status"] = {"virtualCluster": {"helmRelease": {"values": values}}}
+            items.append(item)
+        (work / "instances.json").write_text(json.dumps({"items": items}))
+        (bin_dir / "kubectl").write_text(f"#!/bin/sh\ncat {work / 'instances.json'}\n")
+        (bin_dir / "kubectl").chmod(0o755)
+        local = script.replace("/tmp/enrolled", str(tmp))
+        for connector_id, code, names in (("fleet-observability", 1, expected), ("nobody-uses-this", 0, [])):
+            shutil.rmtree(tmp, ignore_errors=True)
+            out = subprocess.run(["sh", "-c", local], env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "CONNECTOR_ID": connector_id, "ALLOW_REMOVAL": "false"}, capture_output=True, text=True)
+            listed = [l.strip() for l in out.stderr.splitlines() if l.startswith("  ")]
+            if out.returncode != code or listed != names:
+                failed.append(f"removal check for connector {connector_id}: expected exit {code} naming {names}, exited {out.returncode} naming {listed}: {out.stderr.strip()}")
+        print("ok the removal check refuses while clusters are enrolled, names them, and passes when none are")
+    else:
+        print("skip the removal check Job script end to end: jq is not installed")
+print("ok the connector App renders the pre-delete removal check, its match and the override")
 
 if failed:
     for f in failed:

@@ -399,6 +399,27 @@ isolation requires host CNI enforcement; compute remains shared:
 
 Use `dedicated-control-plane/` where compute isolation is required.
 
+## Use an existing Prometheus operator
+
+One kube-prometheus-stack per tenant cluster. By default the tenant Stack's `prometheus` task installs the
+chart into `monitoring` (operator and CRDs only). When another Stack owns kube-prometheus-stack in that
+namespace of the tenant cluster, such as the [Fleet Observability](../../fleet-observability/README.md) GPU
+cluster Stack with tenant monitoring on, install that Stack first and set `installPrometheusOperator: "false"`
+on the tenant Stack (in `deploy.stacks[].parameters` of the cluster template).
+
+The `prometheus` task then installs no chart. It waits up to ten minutes for
+`deployment/kube-prometheus-stack-operator` in `monitoring`, the name the NVIDIA Run:ai operator looks up, and
+fails with that Deployment named when it does not appear.
+
+Both Stacks pin the chart's resource names. If both install the chart, Helm refuses the second install:
+
+```
+Unable to continue with install: ClusterRole "kube-prometheus-stack-operator" in namespace "" exists and cannot be imported into the current release: invalid ownership metadata; annotation validation error: key "meta.helm.sh/release-name" must equal "<this release>": current value is "<the other release>"
+```
+
+Set `installPrometheusOperator: "false"` and the task succeeds on its next attempt. This Stack pins chart
+87.17.0 for its own operator; running against another Stack's newer operator and CRDs is not tested.
+
 ## Known gaps
 
 - **GPU metrics.** `dcgm-exporter` runs on the Control Plane Cluster in namespace `gpu-operator`,
@@ -423,6 +444,7 @@ Use `dedicated-control-plane/` where compute isolation is required.
 | `apps/02-discover.yaml` | App `runai-step-02-discover`. Central-only. Waits for objects another Stack wrote or the vCluster syncer placed, so a task can declare outputs over them. |
 | `apps/03-tenant-facts.yaml` | App `runai-step-03-tenant-facts`. Central-only. Writes the one per-tenant Secret the tenant Stack reads. |
 | `apps/04-bootstrap.yaml` | App `runai-step-04-bootstrap-host`. Named apart from dedicated control-plane tenancy's `runai-step-04-bootstrap` because it runs on the Control Plane Cluster and takes `hookImagePullSecret`. |
+| `apps/05-prometheus-operator-skip.yaml` | App `runai-step-05-prometheus-operator-skip`. Selected by `installPrometheusOperator: "false"`. Installs no chart and waits for the Prometheus operator another Stack installs. |
 | `apps/09-gpu-stack-shim.yaml` | App `runai-step-09-gpu-stack-shim`. Central-only. Installs no GPU stack. Creates the DCGM exporter Service the NVIDIA Run:ai operator looks up, with nothing behind it. |
 | `apps/10-verify-cluster.yaml` | App `runai-step-10-verify-cluster`. Central-only. Fails the tenant Stack when the NVIDIA Run:ai operator has not brought the scheduler up, instead of reporting Healthy over a dead cluster. |
 | `stacktemplate-host.yaml` | Shared control plane and GPU Operator. Apply once per Control Plane Cluster. |
