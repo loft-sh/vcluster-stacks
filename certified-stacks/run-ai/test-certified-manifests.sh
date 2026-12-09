@@ -69,7 +69,7 @@ expected = {
     "central-control-plane/stacktemplate-host.yaml": {
         "ingressProvider": ["standard", "aws"],
         "tlsMode": ["self-signed", "user-provided"],
-        "gpuProvider": ["standard", "gke", "existing"],
+        "gpuProvider": ["standard", "gke"],
     },
     "central-control-plane/stacktemplate-registration.yaml": {
         "ingressProvider": ["standard", "aws"],
@@ -748,7 +748,7 @@ skip_app="$root/dedicated-control-plane/apps/06-gpu-operator-skip.yaml"
 require "$skip_app" '^  name: runai-step-06-gpu-operator-skip$'
 # The whole point of the skip App: it must not install the chart. `manifests` also takes precedence
 # over `chart` in the Platform, so a chart added here would be silently inert rather than loud.
-require "$skip_app" '^    manifests: |-$'
+require "$skip_app" '^    manifests: \|-$'
 if grep -qE '^      (chart|repoURL|version):' "$skip_app"; then
   echo "FAIL $skip_app: skip App must install no chart" >&2
   exit 1
@@ -757,7 +757,7 @@ for variant in dedicated-control-plane central-control-plane; do
   existing="$root/$variant/apps/06-gpu-operator-existing.yaml"
   require "$existing" '^  name: runai-step-06-gpu-operator-existing$'
   require "$existing" '^  defaultNamespace: gpu-operator$'
-  require "$existing" '^    manifests: |-$'
+  require "$existing" '^    manifests: \|-$'
   require "$existing" '^  wait: true$'
   require "$existing" 'get clusterpolicy cluster-policy'
   require "$existing" 'get service nvidia-dcgm-exporter'
@@ -780,9 +780,15 @@ failed = False
 for variant, file in (("dedicated-control-plane", "stacktemplate.yaml"), ("central-control-plane", "stacktemplate-host.yaml")):
     template = yaml.safe_load((root / variant / file).read_text())["spec"]
     parameter = next(p for p in template["parameters"] if p["variable"] == "gpuProvider")
-    if parameter.get("options") != ["standard", "gke", "existing"]:
+    options = ["standard", "gke", "existing"] if variant == "dedicated-control-plane" else ["standard", "gke"]
+    if parameter.get("options") != options:
         print(f"FAIL {variant}/{file}: gpuProvider options", file=sys.stderr)
         failed = True
+    if variant == "dedicated-control-plane":
+        prometheus = next(p for p in template["parameters"] if p["variable"] == "installPrometheusOperator")
+        if "existing" not in prometheus.get("description", ""):
+            print(f"FAIL {variant}/{file}: Prometheus switch must explain the existing GPU provider override", file=sys.stderr)
+            failed = True
     task = next(t for t in template["tasks"] if t["name"] == "gpu")
     ref = task["app"]["templateRef"]["name"]
     apps = {yaml.safe_load(p.read_text())["metadata"]["name"]: yaml.safe_load(p.read_text()) for p in (root / variant / "apps").glob("*.yaml")}
@@ -793,7 +799,7 @@ for variant, file in (("dedicated-control-plane", "stacktemplate.yaml"), ("centr
     if int(existing["timeout"].rstrip("m")) >= int(task["timeout"].rstrip("m")):
         print(f"FAIL {variant}: existing GPU App must time out before gpu task", file=sys.stderr)
         failed = True
-    for value, suffix in (("standard", ""), ("gke", "-skip"), ("existing", "-existing")):
+    for value, suffix in zip(options, ("", "-skip", "-existing")):
         with tempfile.TemporaryDirectory() as directory:
             chart = Path(directory)
             (chart / "templates").mkdir()

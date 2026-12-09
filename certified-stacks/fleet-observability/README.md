@@ -32,7 +32,7 @@ The Argo CD tasks reference ArgoCDApplicationTemplates that Platform bundles: `f
 
 ## Requirements
 
-- vCluster Platform 5.1.0 or later with an Enterprise license that includes Fleet Observability. Fleet Observability is off on Platforms backed by embedded Kubernetes.
+- vCluster Platform 5.1.0 or later with an Enterprise license that includes Fleet Observability. The GPU Stack also requires ENGAPPS-1292 in the bundled GPU Operator template for the driver ConfigMap parameter and DCGM fields. The host Stack's retained Prometheus PVC requires its bundled Prometheus template change from the same work. Confirm those changes are in the installed 5.1 build before using either behavior. Fleet Observability is off on Platforms backed by embedded Kubernetes.
 - The Argo CD integration enabled, with an Argo CD connector registered on the control plane cluster and on every cluster that installs a Stack. The Argo CD project must permit the Prometheus, Grafana and NVIDIA chart sources and the destination namespaces (`vcluster-platform`, `observability`, `gpu-operator`, `fleet-intelligence`).
 - A LoadBalancer provider on the control plane cluster, unless every cluster runs on shared nodes of that same control plane cluster. Platform resolves the delivered gateway endpoint to the in-cluster Service name only for shared-node clusters it hosts itself; private nodes and clusters on other control plane clusters need the `LoadBalancer` connector.
 - Platform installed in `vcluster-platform` with the control plane cluster registered as `loft-cluster` and a `default` project. The bundled Prometheus and Grafana templates create AppInstances in `p-default` for `loft-cluster`.
@@ -411,14 +411,21 @@ Platform's next retry (within a minute or two) then removes the connector with t
 
 Limits of the check:
 
-- It holds the deletion for one hour, unless the annotation above is set first. Platform retries the uninstall that long, then gives up, reports the `connector` release as orphaned and goes on to remove the backend. The connector Secret and the gateway then remain without a backend behind them. Real deletion protection is tracked in ENGAPPS-1291.
+- It holds the deletion for one hour, unless the annotation above is set first. Platform retries the uninstall that long, then gives up, reports the `connector` release as orphaned and goes on to remove the backend. The connector Secret and the gateway then remain without a backend behind them. The failed removal check also leaves a Job, ServiceAccount, Role and RoleBinding in the connector namespace, plus a cluster-wide ClusterRole and ClusterRoleBinding. After Platform gives up, remove them (replace the namespace and connector ID if changed):
+
+  ```bash
+  kubectl -n vcluster-platform delete job,serviceaccount,role,rolebinding fleet-observability-connector-removal-check
+  kubectl delete clusterrole,clusterrolebinding fleet-observability-connector-removal-check
+  ```
+
+  Real deletion protection is tracked in ENGAPPS-1291.
 - It guards the `connector` task. Platform removes a Stack's tasks in reverse dependency order, so Grafana and the dashboards are removed before the check runs, and the backend only after the connector is gone. While the check holds, clusters keep writing metrics but the fleet Grafana is down, and a StackInstance in deletion cannot be brought back. Take the clusters off the connector before deleting.
 - It reads the values Platform last rendered for each cluster. A cluster that is itself being deleted counts until it is gone.
 
 What removal leaves:
 
 - The connector Secret is removed with the `connector` App, and Platform removes the gateway, its LoadBalancer and the Grafana datasources within about 30 seconds. Argo CD prunes Prometheus and Grafana.
-- **Historical metrics are kept.** The bundled Prometheus template marks its volume so Argo CD does not delete it: the PVC `prom-prometheus-server` in the Platform namespace survives, and a reinstall of the host Stack uses it again (observed: same volume, earlier data blocks present). A reinstall issues a new gateway certificate, so restart the collectors afterwards, see Known limitations. `prunePolicy` on the StackInstance does not do this: it only decides what happens to a task that is dropped from the Stack while the StackInstance lives.
+- **Historical metrics are kept when the bundled Prometheus template includes ENGAPPS-1292.** It marks its volume so Argo CD does not delete it: the PVC `prom-prometheus-server` in the Platform namespace survives, and a reinstall of the host Stack uses it again (observed with that template: same volume, earlier data blocks present). A reinstall issues a new gateway certificate, so restart the collectors afterwards, see Known limitations. `prunePolicy` on the StackInstance does not do this: it only decides what happens to a task that is dropped from the Stack while the StackInstance lives.
 - Purging the metrics is a separate, deliberate step: an admin deletes the PVC after the Stack is gone (`kubectl -n vcluster-platform delete pvc prom-prometheus-server`). The retention period and who approves a purge are not defined yet, see Engineering handover.
 - The `grafana-cert-bootstrap` and `metrics-backend-cert-bootstrap` AppInstances the bundled templates create in `p-default` (delete them to remove the self-signed Secrets), and the install check hook's ServiceAccount, Role, RoleBinding and finished Job in the Platform namespace, which the next install replaces. The removal check deletes its own ServiceAccount, Role, RoleBinding, ClusterRole, ClusterRoleBinding and Job once it passes.
 

@@ -82,7 +82,7 @@ spec:
     # `gpuProvider: existing` also uses the Fleet Stack's kube-prometheus-stack in `monitoring`.
     # Set false separately only when another Stack owns Prometheus but not the GPU Operator.
     # See `apps/05-prometheus-operator-skip.yaml`.
-    - { variable: installPrometheusOperator, type: boolean, defaultValue: "true", label: "Install Prometheus operator" }
+    - { variable: installPrometheusOperator, type: boolean, defaultValue: "true", label: "Install Prometheus operator", description: "Ignored when GPU provider is existing; the Fleet Stack supplies Prometheus operator." }
 
   tasks:
 
