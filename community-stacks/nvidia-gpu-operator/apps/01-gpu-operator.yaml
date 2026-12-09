@@ -14,8 +14,6 @@ metadata:
     app.kubernetes.io/part-of: nvidia-gpu-operator-stack
 spec:
   displayName: NVIDIA GPU Stack - GPU Operator
-  owner:
-    team: loft-admins
   parameters:
     - variable: cpuNodePool
       label: CPU Service Pool Label

@@ -6,8 +6,6 @@ metadata:
 spec:
   displayName: Saturn Cloud Enterprise tenant
   description: Creates tenant vCluster, then deploys Saturn Cloud Enterprise through deploy.stacks.
-  owner:
-    user: admin
   parameters:
     - variable: nodeNames
       description: Comma-separated node names for system components. Leave empty to disable node scheduling.

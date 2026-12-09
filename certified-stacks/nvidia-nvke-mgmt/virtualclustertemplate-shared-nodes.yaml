@@ -11,8 +11,6 @@ metadata:
 spec:
   displayName: NVIDIA NVKE Management Plane - Shared Nodes
   description: Tenant cluster on shared nodes with the NVKE management plane installed from a verified NVKR release.
-  owner:
-    user: admin
   parameters:
     - variable: releaseRoot
       label: NVKR release root

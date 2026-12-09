@@ -32,8 +32,6 @@ metadata:
     app.kubernetes.io/part-of: nvsentinel-stack
 spec:
   displayName: NVSentinel
-  owner:
-    team: loft-admins
   parameters:
     - variable: cpuNodeSelector
       label: CPU Node Selector

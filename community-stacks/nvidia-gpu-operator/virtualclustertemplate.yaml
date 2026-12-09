@@ -28,8 +28,6 @@ spec:
   displayName: NVIDIA GPU Stack - Private Nodes
   description: Fixed GPU and CPU private node pools with GPU Operator and NVSentinel, each delivered by
     a Stack.
-  owner:
-    team: loft-admins
   parameters:
     - variable: kubernetesVersion
       label: Kubernetes Version

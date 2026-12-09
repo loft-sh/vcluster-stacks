@@ -52,8 +52,6 @@ spec:
   description: NVSentinel GPU health monitoring and fault handling for a cluster that runs the NVIDIA GPU
     Operator. Cordons faulty GPU nodes by default, and can drain them, drain Slurm nodes through Slinky, and
     reboot the node or reset the GPU.
-  owner:
-    team: loft-admins
   parameters:
     - variable: argoProject
       label: Argo CD Project
