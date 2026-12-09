@@ -1,4 +1,4 @@
-# This App is step 5 for `installPrometheusOperator: false`.
+# This App is step 5 when `gpuProvider: existing` or `installPrometheusOperator: false`.
 # The `prometheus` task selects this App through `templateRef.name`.
 # A StackTemplate task cannot be skipped. This App skips kube-prometheus-stack.
 #
@@ -105,8 +105,8 @@ spec:
                       sleep 5
                     done
                     echo "ERROR: deployment/kube-prometheus-stack-operator is not available in namespace {{ .Release.Namespace }}." >&2
-                    echo "installPrometheusOperator is off, so this Stack expects another Stack to install kube-prometheus-stack there." >&2
-                    echo "Install that Stack first (the Fleet Observability GPU cluster Stack with tenantMonitoring on), or set installPrometheusOperator to true." >&2
+                    echo "This Stack expects another Stack to install kube-prometheus-stack here (gpuProvider=existing or installPrometheusOperator=false)." >&2
+                    echo "Install or repair that Stack (Fleet Observability GPU Stack with tenantMonitoring on for gpuProvider=existing); otherwise use gpuProvider=standard and installPrometheusOperator=true." >&2
                     exit 1
                 volumeMounts:
                   - name: tmp

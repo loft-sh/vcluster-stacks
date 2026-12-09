@@ -45,15 +45,17 @@ spec:
       #
       # Other clusters ignore this quota unless they use the same admission rule.
       # The limit applies only to matching pods. It is not a capacity limit.
+      {{- $gpuNamespace := lookup "v1" "Namespace" "" "gpu-operator" }}
+      {{- if or (not $gpuNamespace) (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $gpuNamespace) .Release.Name) }}
       apiVersion: v1
       kind: Namespace
       metadata:
         name: gpu-operator
         annotations:
-          # The GPU Operator's own Helm release owns objects in here. Removing this namespace with
-          # this Stack would take that release's objects with it, so leave it behind.
+          # Keep rendering a namespace owned by this release on upgrade; never adopt Fleet's.
           helm.sh/resource-policy: keep
       ---
+      {{- end }}
       apiVersion: v1
       kind: ResourceQuota
       metadata:

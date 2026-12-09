@@ -301,18 +301,24 @@ Who can open the tenant Grafana: it has no SSO, anonymous access or self sign-up
 
 ### Next to the Run:ai Stack
 
-One kube-prometheus-stack per cluster. This Stack owns it in `monitoring`, and the certified Run:ai Stacks use it:
+Dedicated pairing: one GPU Operator in `gpu-operator` and one kube-prometheus-stack in `monitoring`, both owned by this GPU Stack. Set `tenantMonitoring: "true"` here and one parameter on Run:ai:
 
-1. Install the GPU Stack first, with `tenantMonitoring` on. Its chart resources carry fixed names, so the operator Deployment is `kube-prometheus-stack-operator`, the name the Run:ai operator looks up.
-2. Install the Run:ai Stack with `installPrometheusOperator` set to `"false"`. Its `prometheus` task then installs no chart and waits up to ten minutes for that Deployment, which enforces the order.
+```yaml
+parameters:
+  gpuProvider: existing
+```
 
-With `installPrometheusOperator` left on, both Stacks try to install the chart under the same names, and Helm refuses whichever comes second. The failing task (`monitoring` here, `prometheus` in the Run:ai Stack) reports an error of this form:
+Run:ai's GPU task waits for `clusterpolicy/cluster-policy` to become ready and the `nvidia-dcgm-exporter` Service to exist. Its Prometheus task waits for `deployment/kube-prometheus-stack-operator`. Both install no chart. The Run:ai namespace task leaves an existing Fleet-owned `gpu-operator` Namespace untouched. Fleet may be installed first without namespace cleanup; missing dependencies fail with a fix rather than creating duplicate operators. This parameter still needs explicit selection: chart Apps cannot be conditional and StackTemplate templateRefs render without cluster `lookup`, so `standard` cannot auto-detect Fleet.
+
+Central pairing differs: the Run:ai host Stack installs GPU Operator on the control plane cluster, Fleet's host Stack installs none, and tenant clusters take `fleet-observability-cluster` (collector only), never the GPU Stack. Installing the GPU Stack there starts a second operator against the same GPUs and collides with the Run:ai tenant shim Service.
+
+With `gpuProvider: standard` and `installPrometheusOperator` left on, both Stacks try to install the chart under the same names, and Helm refuses whichever comes second. The failing task (`monitoring` here, `prometheus` in the Run:ai Stack) reports an error of this form:
 
 ```
 Unable to continue with install: ClusterRole "kube-prometheus-stack-operator" in namespace "" exists and cannot be imported into the current release: invalid ownership metadata; annotation validation error: key "meta.helm.sh/release-name" must equal "<this release>": current value is "<the other release>"
 ```
 
-The resource it names can differ; the cause is the same. Set `installPrometheusOperator` to `"false"` on the Run:ai Stack, or turn `tenantMonitoring` off here and let Run:ai keep its own operator.
+The resource it names can differ; the cause is the same. Use the dedicated pairing above, or let Run:ai own both operators without the Fleet GPU Stack.
 
 Not tested on a cluster: the Run:ai Stack pins chart 87.17.0 for its own operator and this Stack installs 92.17.0, so Run:ai runs against a newer Prometheus operator and newer CRDs than it ships with.
 
@@ -380,7 +386,7 @@ Customized copies of the templates do not receive catalog updates. To customize,
 
 ## Remove
 
-Clusters: delete the StackInstance, or delete the cluster. The collector and the GPU Applications are pruned. The `gpu-operator` and `fleet-intelligence` namespaces remain.
+Clusters: when paired with a dedicated Run:ai Stack, remove Run:ai first; removing Fleet first takes away its GPU and Prometheus operators. Then delete the Fleet StackInstance, or delete the cluster. The collector and the GPU Applications are pruned. The `gpu-operator` and `fleet-intelligence` namespaces remain.
 
 Control plane cluster: delete the clusters' StackInstances and take the clusters off the connector first, then delete the host StackInstance.
 
@@ -394,18 +400,27 @@ Delete those clusters or set `integrations.observability.enabled: false` on them
 
 To remove the Stack with clusters still enrolled, set `allowRemovalWithEnrolledClusters` to `"true"` on the StackInstance, wait for it to reconcile, then delete it; those clusters stop reporting. Set it before you delete: the check runs from the release as it was last deployed, so a value changed on a StackInstance that is already in deletion never reaches it (observed).
 
+For a deletion that is already held by the check, use the annotation it reads on every attempt. On the control plane cluster:
+
+```bash
+kubectl -n vcluster-platform annotate configmap fleet-observability-connector-info \
+  fleet-observability.vcluster.com/allow-removal=true
+```
+
+Platform's next retry (within a minute or two) then removes the connector with the clusters still enrolled, and they stop reporting. The ConfigMap is `<connectorId>-connector-info` in the namespace the `connector` App deployed to; it is removed with the Stack, so the annotation does not carry over to a reinstall. Whoever may annotate that ConfigMap can lift the protection, so keep write access to the Platform namespace with administrators.
+
 Limits of the check:
 
-- It holds the deletion for one hour. Platform retries the uninstall that long, then gives up, reports the `connector` release as orphaned and goes on to remove the backend. The connector Secret and the gateway then remain without a backend behind them. Real deletion protection is tracked in ENGAPPS-1291.
+- It holds the deletion for one hour, unless the annotation above is set first. Platform retries the uninstall that long, then gives up, reports the `connector` release as orphaned and goes on to remove the backend. The connector Secret and the gateway then remain without a backend behind them. Real deletion protection is tracked in ENGAPPS-1291.
 - It guards the `connector` task. Platform removes a Stack's tasks in reverse dependency order, so Grafana and the dashboards are removed before the check runs, and the backend only after the connector is gone. While the check holds, clusters keep writing metrics but the fleet Grafana is down, and a StackInstance in deletion cannot be brought back. Take the clusters off the connector before deleting.
 - It reads the values Platform last rendered for each cluster. A cluster that is itself being deleted counts until it is gone.
 
 What removal leaves:
 
 - The connector Secret is removed with the `connector` App, and Platform removes the gateway, its LoadBalancer and the Grafana datasources within about 30 seconds. Argo CD prunes Prometheus and Grafana.
-- **Historical metrics are kept.** The bundled Prometheus template marks its volume so Argo CD does not delete it: the PVC `prom-prometheus-server` in the Platform namespace survives, and a reinstall of the host Stack uses it again. `prunePolicy` on the StackInstance does not do this: it only decides what happens to a task that is dropped from the Stack while the StackInstance lives.
+- **Historical metrics are kept.** The bundled Prometheus template marks its volume so Argo CD does not delete it: the PVC `prom-prometheus-server` in the Platform namespace survives, and a reinstall of the host Stack uses it again (observed: same volume, earlier data blocks present). A reinstall issues a new gateway certificate, so restart the collectors afterwards, see Known limitations. `prunePolicy` on the StackInstance does not do this: it only decides what happens to a task that is dropped from the Stack while the StackInstance lives.
 - Purging the metrics is a separate, deliberate step: an admin deletes the PVC after the Stack is gone (`kubectl -n vcluster-platform delete pvc prom-prometheus-server`). The retention period and who approves a purge are not defined yet, see Engineering handover.
-- The `grafana-cert-bootstrap` and `metrics-backend-cert-bootstrap` AppInstances the bundled templates create in `p-default` (delete them to remove the self-signed Secrets), and the install check hook's ServiceAccount, Role, RoleBinding and finished Job in the Platform namespace, which the next install replaces. The removal check deletes its own ServiceAccount, ClusterRole, ClusterRoleBinding and Job once it passes.
+- The `grafana-cert-bootstrap` and `metrics-backend-cert-bootstrap` AppInstances the bundled templates create in `p-default` (delete them to remove the self-signed Secrets), and the install check hook's ServiceAccount, Role, RoleBinding and finished Job in the Platform namespace, which the next install replaces. The removal check deletes its own ServiceAccount, Role, RoleBinding, ClusterRole, ClusterRoleBinding and Job once it passes.
 
 ## Engineering handover
 
@@ -429,11 +444,11 @@ Open questions for the Platform and vCluster teams, found while building and tes
 - **One fleet default connector.** The `connector` task refuses when another Secret carries `platform.vcluster.com/fleet-observability-connector: "true"`. Remove it or install with its `connectorId`.
 - **Shared-node clusters on other control plane clusters** cannot use a `ClusterIP` connector; use `LoadBalancer`.
 - **Metrics only at the fleet level.** Logs (`collectLogs` on the collector) are not part of this version. Alerting exists per cluster (Tenant monitoring and alerting); the fleet backend's Alertmanager stays disabled and fleet Grafana users other than the admin group are Viewers.
-- **Collectors read the delivered endpoint and CA once, at start.** Platform refreshes the `metrics-writer` Secret when the gateway's address or certificate changes, for example after the host Stack is reinstalled, but a running collector keeps the old values (the token is re-read on every request). Restart the collectors in every cluster after such a change: `kubectl -n observability rollout restart daemonset/otel-daemon-agent deployment/otel-deploy`. The symptom is `Exporting failed` in the collector log while the gateway shows no denied requests.
+- **Collectors read the delivered endpoint and CA once, at start.** Platform refreshes the `metrics-writer` Secret when the gateway's address or certificate changes, for example after the host Stack is reinstalled, but a running collector keeps the old values (the token is re-read on every request). Restart the collectors in every cluster after such a change, once the refreshed Secret has arrived (observed: about four minutes after a reinstall; a restart before that picks up the old CA again): `kubectl -n observability rollout restart daemonset/otel-daemon-agent deployment/otel-deploy`. The symptom is `Exporting failed` in the collector log while the gateway shows no denied requests.
 - **Delivery to a cluster created before the host Stack takes up to ten minutes.** The cluster's delivery loop backs off to its ten-minute interval after Platform refuses a connector that does not exist yet. The collector StackInstance can report Degraded on its task deadline meanwhile; it returns to Healthy on its own once the Secret arrives and the collector pods start (observed: Secret delivered about five minutes after the gateway came up, StackInstance Healthy about seven minutes later).
 - **kubelet and cAdvisor scrapes fail on shared-node clusters.** The bundled collector's per-node jobs target the node by name on port 10250, and a shared-node cluster cannot resolve the control plane cluster's node names. Node-level CPU, memory and filesystem still arrive through the collector's host metrics preset. The `vcluster-etcd` job also logs scrape failures on clusters that do not use etcd as the backing store; the `vcluster-kine` job covers them. Both are bundled-template behaviors, not Stack parameters.
 - **Tenant monitoring is per cluster and sized small.** Prometheus requests 100m CPU and 512Mi, Grafana 50m and 128Mi, retention 10 days. Next to the Run:ai Stack only one of the two may install kube-prometheus-stack, see Next to the Run:ai Stack.
-- **Two GPU Operators next to the Run:ai Stack.** The Run:ai Stacks also install a GPU Operator into `gpu-operator`. This Stack does not coordinate with it.
+- **Run:ai integration requires an explicit parameter and cluster verification.** Use the dedicated pairing under Next to the Run:ai Stack. Run:ai 2.26 against GPU Operator v26.3.3 and kube-prometheus-stack 92.17.0, including GPU views with the custom DCGM fields, still needs a cluster check.
 - **The health-check images are pinned, three of them community-maintained.** `dcgmi diag` uses NVIDIA's DCGM image; nccl-tests and perftest come from CoreWeave's public image; gpu-burn from oguzpastirmaci/gpu-burn; nvbandwidth from slapshin/nvbw, a build of NVIDIA/nvbandwidth, because NVIDIA publishes no nvbandwidth image. All are App parameters for operators with their own registry.
 - **No automatic cordon on passive GPU faults.** The Stack alerts on XID, ECC, PCIe and thermal signals and cordons only nodes that fail an active check. This Stack does not install NVSentinel, which cordons a node on a detected fault. Install the [NVSentinel Stack](../nvsentinel/README.md) on the GPU cluster for that.
 - **DCGM volatile single-bit ECC can disappear while the exporter is healthy.** On one H100 PCIe node with the operator-managed 580.126.20 driver, DCGM 4.5.2 and dcgm-exporter 4.5.3-4.8.2, `DCGM_FI_DEV_ECC_SBE_VOL_TOTAL` vanished after two 15-second samples following a DCGM restart, while double-bit ECC stayed present. The same images with the host-preinstalled 595.91.07 driver reported it continuously. An extra `dcgmi dmon -e 310 -c 3` watch temporarily restored the series until the next DCGM restart; it is not a fix. The Stack now pins the operator-managed driver to 595.91.07 as a test candidate, but this has not yet been verified with an operator-managed driver and a fresh DCGM restart. The trigger within DCGM and the effect of driver source versus version remain unverified. `GpuDcgmMetricMissing` makes the drop visible but cannot restore the ECC alert while this field is absent.

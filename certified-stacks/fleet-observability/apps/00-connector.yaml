@@ -15,7 +15,9 @@
 # values), so the hook parses each one with the helm binary of the Platform image, the only YAML
 # parser that image carries. allowRemovalWithEnrolledClusters is the deliberate override; Helm
 # runs the hook from the stored release, so it counts only when set before the deletion starts.
-# The hook holds a deletion for as long as Platform retries the uninstall, not forever (see the
+# For a deletion that is already held, the hook also reads the annotation
+# fleet-observability.vcluster.com/allow-removal on the connector-info ConfigMap each time it
+# runs: setting it to "true" lets Platform's next retry through. The hook holds a deletion for as long as Platform retries the uninstall, not forever (see the
 # README, Remove).
 #
 # A ConfigMap next to the Secret records the connector name, the gateway Service name and the
@@ -198,6 +200,41 @@ spec:
           name: {{ $id }}-connector-removal-check
           namespace: {{ $ns }}
       ---
+      # The override for a removal that is already held: the check reads one annotation on the
+      # connector-info ConfigMap at run time, so this grant is to that one object.
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata:
+        name: {{ $id }}-connector-removal-check
+        namespace: {{ .Release.Namespace }}
+        annotations:
+          helm.sh/hook: pre-delete
+          helm.sh/hook-weight: "-5"
+          helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+      rules:
+        - apiGroups: [""]
+          resources: ["configmaps"]
+          resourceNames: ["{{ $id }}-connector-info"]
+          verbs: ["get"]
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: {{ $id }}-connector-removal-check
+        namespace: {{ .Release.Namespace }}
+        annotations:
+          helm.sh/hook: pre-delete
+          helm.sh/hook-weight: "-5"
+          helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: Role
+        name: {{ $id }}-connector-removal-check
+      subjects:
+        - kind: ServiceAccount
+          name: {{ $id }}-connector-removal-check
+          namespace: {{ $ns }}
+      ---
       # Fails the removal while a cluster still enables integrations.observability with this
       # connector. A failed Job stays, so its log names the clusters.
       apiVersion: batch/v1
@@ -242,6 +279,8 @@ spec:
                     value: /tmp/.kube-cache
                   - name: CONNECTOR_ID
                     value: {{ $id | quote }}
+                  - name: INFO_NAMESPACE
+                    value: {{ .Release.Namespace | quote }}
                   - name: ALLOW_REMOVAL
                     value: {{ .Values.allowRemovalWithEnrolledClusters | default "false" | toString | quote }}
                 command: ["sh", "-c"]
@@ -250,6 +289,14 @@ spec:
                     set -eu
                     if [ "$ALLOW_REMOVAL" = "true" ]; then
                       echo "allowRemovalWithEnrolledClusters is on: removing connector $CONNECTOR_ID without checking for enrolled clusters."
+                      exit 0
+                    fi
+                    # The same override for a removal that is already held. The release cannot
+                    # change any more, so this one is read from the cluster on every attempt.
+                    annotation=$(kubectl -n "$INFO_NAMESPACE" get configmap "$CONNECTOR_ID-connector-info" \
+                      -o jsonpath='{.metadata.annotations.fleet-observability\.vcluster\.com/allow-removal}' 2>/dev/null || true)
+                    if [ "$annotation" = "true" ]; then
+                      echo "ConfigMap $INFO_NAMESPACE/$CONNECTOR_ID-connector-info carries fleet-observability.vcluster.com/allow-removal=true: removing connector $CONNECTOR_ID without checking for enrolled clusters."
                       exit 0
                     fi
                     command -v helm >/dev/null || { echo "ERROR: missing helm; the Platform image must provide it to parse cluster values." >&2; exit 1; }
@@ -286,7 +333,9 @@ spec:
                     echo "ERROR: clusters still report to observability connector $CONNECTOR_ID (project namespace/cluster):" >&2
                     for cluster in $enrolled; do echo "  $cluster" >&2; done
                     echo "Removing the connector stops their metrics. Delete those clusters, or set integrations.observability.enabled to false on them; Platform retries the removal and it then passes." >&2
-                    echo "allowRemovalWithEnrolledClusters removes the connector anyway, but only when it was set on the StackInstance before the deletion started." >&2
+                    echo "To remove the connector anyway while this deletion is held, and stop those clusters reporting:" >&2
+                    echo "  kubectl -n $INFO_NAMESPACE annotate configmap $CONNECTOR_ID-connector-info fleet-observability.vcluster.com/allow-removal=true" >&2
+                    echo "(allowRemovalWithEnrolledClusters on the StackInstance does the same, but only when set before the deletion started.)" >&2
                     exit 1
                 volumeMounts:
                   - name: tmp

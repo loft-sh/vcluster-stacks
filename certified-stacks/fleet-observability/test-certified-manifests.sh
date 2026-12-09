@@ -832,7 +832,7 @@ if ".Values.allowRemovalWithEnrolledClusters" not in passed:
 def removal(name, values):
     docs = render(name, connector, {"__image__": "img", "platformHost": "https://platform.example.com", **values})
     by_kind = {d["kind"]: d for d in docs if d["metadata"]["name"] == "fleet-observability-connector-removal-check"}
-    for kind in ("ServiceAccount", "ClusterRole", "ClusterRoleBinding", "Job"):
+    for kind in ("ServiceAccount", "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding", "Job"):
         if (by_kind.get(kind, {}).get("metadata", {}).get("annotations") or {}).get("helm.sh/hook") != "pre-delete":
             failed.append(f"{name}: the connector App must render a pre-delete {kind} named fleet-observability-connector-removal-check")
             return None, None
@@ -846,9 +846,16 @@ def removal(name, values):
     # Clusters live in every project namespace, so the grant is cluster-wide; keep it to one verb.
     if by_kind["ClusterRole"]["rules"] != [{"apiGroups": ["storage.loft.sh"], "resources": ["virtualclusterinstances"], "verbs": ["list"]}]:
         failed.append(f"{name}: the removal check ClusterRole may only list virtualclusterinstances, found {by_kind['ClusterRole']['rules']}")
-    subject = by_kind["ClusterRoleBinding"]["subjects"][0]
-    if (subject["name"], subject["namespace"]) != (by_kind["ServiceAccount"]["metadata"]["name"], by_kind["ServiceAccount"]["metadata"]["namespace"]):
-        failed.append(f"{name}: the ClusterRoleBinding must bind the removal check ServiceAccount")
+    # The run-time override is one annotation on one ConfigMap; the grant must not reach further.
+    if by_kind["Role"]["rules"] != [{"apiGroups": [""], "resources": ["configmaps"], "resourceNames": ["fleet-observability-connector-info"], "verbs": ["get"]}]:
+        failed.append(f"{name}: the removal check Role may only get the connector-info ConfigMap, found {by_kind['Role']['rules']}")
+    info = next((d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "fleet-observability-connector-info"), {})
+    if by_kind["Role"]["metadata"].get("namespace") != info.get("metadata", {}).get("namespace"):
+        failed.append(f"{name}: the removal check Role must live in the connector-info ConfigMap's namespace")
+    for binding in ("RoleBinding", "ClusterRoleBinding"):
+        subject = by_kind[binding]["subjects"][0]
+        if (subject["name"], subject["namespace"]) != (by_kind["ServiceAccount"]["metadata"]["name"], by_kind["ServiceAccount"]["metadata"]["namespace"]):
+            failed.append(f"{name}: the {binding} must bind the removal check ServiceAccount")
     # hook-succeeded on the RBAC objects too: a finished removal must not leave a ServiceAccount
     # that can read every cluster's values.
     for kind, doc in by_kind.items():
@@ -905,15 +912,17 @@ if script and allow_script:
                 item["status"] = {"virtualCluster": {"helmRelease": {"values": values}}}
             items.append(item)
         (work / "instances.json").write_text(json.dumps({"items": items}))
-        (bin_dir / "kubectl").write_text(f"#!/bin/sh\ncat {work / 'instances.json'}\n")
+        # Answers the two reads the script makes: the override annotation, then the instances.
+        (bin_dir / "kubectl").write_text(f"#!/bin/sh\ncase \"$*\" in\n  *'get configmap fleet-observability-connector-info'*allow-removal*) printf '%s' \"$ANNOTATION\" ;;\n  *virtualclusterinstances.storage.loft.sh*) cat {work / 'instances.json'} ;;\n  *) echo \"unexpected kubectl $*\" >&2; exit 1 ;;\nesac\n")
         (bin_dir / "kubectl").chmod(0o755)
         local = script.replace("/tmp/enrolled", str(tmp))
-        for connector_id, code, names in (("fleet-observability", 1, expected), ("nobody-uses-this", 0, [])):
+        # The annotation is the override for a removal already held: only the value "true" counts.
+        for connector_id, annotation, code, names in (("fleet-observability", "", 1, expected), ("fleet-observability", "false", 1, expected), ("fleet-observability", "true", 0, []), ("nobody-uses-this", "", 0, [])):
             shutil.rmtree(tmp, ignore_errors=True)
-            out = subprocess.run(["sh", "-c", local], env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "CONNECTOR_ID": connector_id, "ALLOW_REMOVAL": "false"}, capture_output=True, text=True)
-            listed = [l.strip() for l in out.stderr.splitlines() if l.startswith("  ")]
+            out = subprocess.run(["sh", "-c", local], env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "CONNECTOR_ID": connector_id, "INFO_NAMESPACE": "vcluster-platform", "ALLOW_REMOVAL": "false", "ANNOTATION": annotation}, capture_output=True, text=True)
+            listed = [l.strip() for l in out.stderr.splitlines() if l.startswith("  p-")]
             if out.returncode != code or listed != names:
-                failed.append(f"removal check for connector {connector_id}: expected exit {code} naming {names}, exited {out.returncode} naming {listed}: {out.stderr.strip()}")
+                failed.append(f"removal check for connector {connector_id} with annotation {annotation!r}: expected exit {code} naming {names}, exited {out.returncode} naming {listed}: {out.stderr.strip()}")
         print("ok the removal check refuses while clusters are enrolled, names them, and passes when none are")
     else:
         print("skip the removal check Job script end to end: jq is not installed")

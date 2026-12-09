@@ -41,11 +41,6 @@ spec:
     # waiting on. So `discover` checks it against that Secret first and fails naming both values.
     # The facts Secret controls the CA mount.
     - { variable: requireControlPlaneCA, type: boolean, defaultValue: "true", label: "Require control plane CA" }
-    # Select who installs kube-prometheus-stack in `monitoring`.
-    # Set false when another Stack owns it there, such as the Fleet Observability GPU cluster Stack
-    # with tenant monitoring on. The `prometheus` task then waits for that install instead.
-    # Install that Stack first. See `apps/05-prometheus-operator-skip.yaml`.
-    - { variable: installPrometheusOperator, type: boolean, defaultValue: "true", label: "Install Prometheus operator" }
 
   tasks:
 
@@ -95,10 +90,8 @@ spec:
     - name: prometheus
       timeout: 15m
       app:
-        # A StackTemplate task cannot be conditionally skipped.
-        # `installPrometheusOperator: false` selects the `-skip` App. That App installs no chart
-        # and waits for the operator another Stack installs. See `apps/05-prometheus-operator-skip.yaml`.
-        templateRef: { name: "runai-step-05-prometheus-operator{{ if eq (toString .Values.installPrometheusOperator) \"false\" }}-skip{{ end }}" }
+        # Tenant clusters pair with Fleet's collector only; Run:ai installs their Prometheus operator.
+        templateRef: { name: runai-step-05-prometheus-operator }
 
     # Installs no GPU stack. It creates the DCGM exporter Service the NVIDIA Run:ai operator looks up,
     # because the real exporter runs on the Control Plane Cluster and the operator only probes this
