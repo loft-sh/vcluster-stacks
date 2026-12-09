@@ -2,7 +2,7 @@
 
 Installs vCluster Platform Fleet Observability as Stacks: once on the control plane cluster that runs Platform, and once per cluster. Clusters created from the bundled tenant template report metrics from first boot. A GPU variant adds the NVIDIA exporters the bundled GPU dashboards read, tenant-level monitoring and alerting in a `monitoring` namespace, and weekly active GPU health checks on idle nodes.
 
-Needs vCluster Platform 5.1.0 or later and vCluster 0.38 or later. Both carry credential delivery: a cluster whose `vcluster.yaml` sets `integrations.observability` fetches a scoped metrics-writer key from Platform and writes it as the `metrics-writer` Secret in its `observability` namespace. The collector mounts that Secret. Nothing in this Stack handles keys by hand.
+Needs vCluster Platform 5.1.0 or later and vCluster 0.38 or later. Some GPU and retention behavior also needs ENGAPPS-1292 (see Requirements). Both carry credential delivery: a cluster whose `vcluster.yaml` sets `integrations.observability` fetches a scoped metrics-writer key from Platform and writes it as the `metrics-writer` Secret in its `observability` namespace. The collector mounts that Secret. Nothing in this Stack handles keys by hand.
 
 ## Architecture
 
@@ -411,12 +411,15 @@ Platform's next retry (within a minute or two) then removes the connector with t
 
 Limits of the check:
 
-- It holds the deletion for one hour, unless the annotation above is set first. Platform retries the uninstall that long, then gives up, reports the `connector` release as orphaned and goes on to remove the backend. The connector Secret and the gateway then remain without a backend behind them. The failed removal check also leaves a Job, ServiceAccount, Role and RoleBinding in the connector namespace, plus a cluster-wide ClusterRole and ClusterRoleBinding. After Platform gives up, remove them (replace the namespace and connector ID if changed):
+- It holds the deletion for one hour, unless the annotation above is set first. Platform retries the uninstall that long, then gives up, reports the `connector` release as orphaned and goes on to remove the backend. The connector Secret and the gateway then remain without a backend behind them. The failed removal check also leaves a Job and ServiceAccount in the Platform namespace. It leaves a Role and RoleBinding in the connector App's release namespace, plus a cluster-wide ClusterRole and ClusterRoleBinding. After Platform gives up, remove them:
 
   ```bash
-  kubectl -n vcluster-platform delete job,serviceaccount,role,rolebinding fleet-observability-connector-removal-check
+  kubectl -n vcluster-platform delete job,serviceaccount fleet-observability-connector-removal-check
+  kubectl -n vcluster-platform delete role,rolebinding fleet-observability-connector-removal-check
   kubectl delete clusterrole,clusterrolebinding fleet-observability-connector-removal-check
   ```
+
+  In the first command, replace `vcluster-platform` with `platformNamespace` if changed. In the second, use the namespace the connector App is installed in (`defaultNamespace: vcluster-platform` unless changed). In all three, replace `fleet-observability` with `connectorId` if changed.
 
   Real deletion protection is tracked in ENGAPPS-1291.
 - It guards the `connector` task. Platform removes a Stack's tasks in reverse dependency order, so Grafana and the dashboards are removed before the check runs, and the backend only after the connector is gone. While the check holds, clusters keep writing metrics but the fleet Grafana is down, and a StackInstance in deletion cannot be brought back. Take the clusters off the connector before deleting.

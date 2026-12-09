@@ -188,8 +188,8 @@ RATIO
 for variant in dedicated-control-plane central-control-plane; do
   for step in 00 01 02 03 04 05 06 07 08; do
     mapfile -t apps < <(find "$root/$variant/apps" -maxdepth 1 -type f -name "$step-*.yaml" | sort)
-    # Step 6 has standard, provider-managed and existing-operator Apps; step 5 has two.
-    [[ "$step" == 06 ]] && want=3 || { [[ "$step" == 05 ]] && want=2 || want=1; }
+    # Dedicated step 6 also supports an existing operator; central ships only standard and skip.
+    [[ "$step" == 06 && "$variant" == dedicated-control-plane ]] && want=3 || { [[ "$step" == 05 || "$step" == 06 ]] && want=2 || want=1; }
     [[ "${#apps[@]}" == "$want" ]] || {
       echo "FAIL $variant: expected $want App(s) for step $step, found ${#apps[@]}" >&2
       exit 1
@@ -753,21 +753,23 @@ if grep -qE '^      (chart|repoURL|version):' "$skip_app"; then
   echo "FAIL $skip_app: skip App must install no chart" >&2
   exit 1
 fi
-for variant in dedicated-control-plane central-control-plane; do
-  existing="$root/$variant/apps/06-gpu-operator-existing.yaml"
-  require "$existing" '^  name: runai-step-06-gpu-operator-existing$'
-  require "$existing" '^  defaultNamespace: gpu-operator$'
-  require "$existing" '^    manifests: \|-$'
-  require "$existing" '^  wait: true$'
-  require "$existing" 'get clusterpolicy cluster-policy'
-  require "$existing" 'get service nvidia-dcgm-exporter'
-  require "$existing" 'resourceNames: \["cluster-policy"\]'
-  require "$existing" 'resourceNames: \["nvidia-dcgm-exporter"\]'
-  if grep -qE '^      (chart|repoURL|version):' "$existing"; then
-    echo "FAIL $existing: existing App must install no chart" >&2
-    exit 1
-  fi
-done
+existing="$root/dedicated-control-plane/apps/06-gpu-operator-existing.yaml"
+[[ ! -e "$root/central-control-plane/apps/06-gpu-operator-existing.yaml" ]] || {
+  echo "FAIL central-control-plane: unused existing GPU App must not be shipped" >&2
+  exit 1
+}
+require "$existing" '^  name: runai-step-06-gpu-operator-existing$'
+require "$existing" '^  defaultNamespace: gpu-operator$'
+require "$existing" '^    manifests: \|-$'
+require "$existing" '^  wait: true$'
+require "$existing" 'get clusterpolicy cluster-policy'
+require "$existing" 'get service nvidia-dcgm-exporter'
+require "$existing" 'resourceNames: \["cluster-policy"\]'
+require "$existing" 'resourceNames: \["nvidia-dcgm-exporter"\]'
+if grep -qE '^      (chart|repoURL|version):' "$existing"; then
+  echo "FAIL $existing: existing App must install no chart" >&2
+  exit 1
+fi
 python3 - "$root" <<'GPUSWITCH' || exit 1
 import subprocess
 import sys
@@ -792,13 +794,14 @@ for variant, file in (("dedicated-control-plane", "stacktemplate.yaml"), ("centr
     task = next(t for t in template["tasks"] if t["name"] == "gpu")
     ref = task["app"]["templateRef"]["name"]
     apps = {yaml.safe_load(p.read_text())["metadata"]["name"]: yaml.safe_load(p.read_text()) for p in (root / variant / "apps").glob("*.yaml")}
-    existing = apps["runai-step-06-gpu-operator-existing"]["spec"]
-    if "chart" in existing["config"] or set(p["variable"] for p in existing["parameters"]) != set(task["app"]["parameters"]):
-        print(f"FAIL {variant}: existing GPU App installs a chart or does not declare every task parameter", file=sys.stderr)
-        failed = True
-    if int(existing["timeout"].rstrip("m")) >= int(task["timeout"].rstrip("m")):
-        print(f"FAIL {variant}: existing GPU App must time out before gpu task", file=sys.stderr)
-        failed = True
+    if variant == "dedicated-control-plane":
+        existing = apps["runai-step-06-gpu-operator-existing"]["spec"]
+        if "chart" in existing["config"] or set(p["variable"] for p in existing["parameters"]) != set(task["app"]["parameters"]):
+            print(f"FAIL {variant}: existing GPU App installs a chart or does not declare every task parameter", file=sys.stderr)
+            failed = True
+        if int(existing["timeout"].rstrip("m")) >= int(task["timeout"].rstrip("m")):
+            print(f"FAIL {variant}: existing GPU App must time out before gpu task", file=sys.stderr)
+            failed = True
     for value, suffix in zip(options, ("", "-skip", "-existing")):
         with tempfile.TemporaryDirectory() as directory:
             chart = Path(directory)

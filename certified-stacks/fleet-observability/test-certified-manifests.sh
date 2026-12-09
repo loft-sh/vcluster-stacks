@@ -699,13 +699,13 @@ root, work = Path(sys.argv[1]), Path(sys.argv[2])
 failed = []
 
 
-def render(name, template, values):
+def render(name, template, values, namespace="monitoring"):
     chart = work / f"case-{name}"
     (chart / "templates").mkdir(parents=True)
     (chart / "Chart.yaml").write_text("apiVersion: v2\nname: case\nversion: 0.0.0\n")
     (chart / "templates" / "t.yaml").write_text(template + "\n")
     (chart / "values.yaml").write_text(yaml.safe_dump(values))
-    out = subprocess.run(["helm", "template", "case", str(chart), "--namespace", "monitoring"], capture_output=True, text=True)
+    out = subprocess.run(["helm", "template", "case", str(chart), "--namespace", namespace], capture_output=True, text=True)
     if out.returncode:
         failed.append(f"{name}: does not render: {out.stderr.strip()}")
         return []
@@ -863,6 +863,31 @@ def removal(name, values):
             failed.append(f"{name}: removal check {kind} must be deleted before re-creation and after a successful removal")
     return container["args"][0], {e["name"]: e["value"] for e in container["env"]}
 
+
+# README cleanup must target the rendered hook resources, including the split namespace when
+# platformNamespace differs from the App's release namespace.
+release_namespace = app("apps/00-connector.yaml")["defaultNamespace"]
+readme = (root / "README.md").read_text()
+cleanup = re.search(r"After Platform gives up, remove them:.*?```bash\n(.*?)\n  ```", readme, re.S)
+commands = [line.strip() for line in cleanup.group(1).splitlines()] if cleanup else []
+for namespace in (release_namespace, "other-platform"):
+    docs = render(f"cleanup-{namespace}", connector, {"__image__": "img", "platformHost": "https://platform.example.com", "platformNamespace": namespace}, namespace=release_namespace)
+    resources = {d["kind"]: d["metadata"] for d in docs if d["metadata"]["name"].endswith("-connector-removal-check")}
+    if len(resources) != 6:
+        failed.append(f"cleanup-{namespace}: expected six removal-check resources, found {sorted(resources)}")
+        continue
+    expected_namespaces = {"Job": namespace, "ServiceAccount": namespace, "Role": release_namespace, "RoleBinding": release_namespace}
+    for kind, expected in expected_namespaces.items():
+        if resources[kind].get("namespace") != expected:
+            failed.append(f"cleanup-{namespace}: {kind} namespace is {resources[kind].get('namespace')!r}, expected {expected!r}")
+    if namespace == release_namespace:
+        expected_commands = [
+            f"kubectl -n {resources['Job']['namespace']} delete job,serviceaccount {resources['Job']['name']}",
+            f"kubectl -n {resources['Role']['namespace']} delete role,rolebinding {resources['Role']['name']}",
+            f"kubectl delete clusterrole,clusterrolebinding {resources['ClusterRole']['name']}",
+        ]
+        if commands != expected_commands or len({r['name'] for r in resources.values()}) != 1:
+            failed.append(f"README Remove cleanup commands must match rendered removal-check names and namespaces: {commands!r} != {expected_commands!r}")
 
 script, env = removal("removal-default", {})
 allow_script, allow_env = removal("removal-override", {"allowRemovalWithEnrolledClusters": "true"})
