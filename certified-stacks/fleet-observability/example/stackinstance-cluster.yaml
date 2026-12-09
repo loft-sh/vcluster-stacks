@@ -1,0 +1,20 @@
+# Installs the cluster collector into an existing cluster. The cluster's vcluster.yaml must set
+# integrations.observability so Platform delivers the metrics-writer Secret. Creating the cluster
+# from the fleet-observability-tenant template does this for you.
+apiVersion: management.loft.sh/v1
+kind: StackInstance
+metadata:
+  name: my-cluster-observability
+  namespace: p-default
+spec:
+  displayName: Fleet Observability
+  owner:
+    user: admin
+  templateRef:
+    name: fleet-observability-cluster
+  destination:
+    virtualCluster:
+      name: my-cluster
+  parameters:
+    argoProject: default
+  prunePolicy: Prune

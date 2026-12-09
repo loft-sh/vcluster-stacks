@@ -16,8 +16,6 @@ metadata:
 spec:
   displayName: NVIDIA NVKE Management Plane - Private Nodes
   description: Private-node tenant cluster with the NVKE management plane installed from a verified NVKR release, with NVKE's full SPIRE configuration.
-  owner:
-    user: admin
   parameters:
     - variable: nodeProvider
       label: Node provider

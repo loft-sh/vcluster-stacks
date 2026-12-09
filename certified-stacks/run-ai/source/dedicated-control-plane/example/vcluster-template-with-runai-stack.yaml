@@ -7,8 +7,6 @@ metadata:
 spec:
   displayName: NVIDIA Run:ai tenant
   description: Creates a tenant vCluster, then deploys NVIDIA Run:ai into that tenant through deploy.stacks.
-  owner:
-    user: admin
   parameters:
     - variable: tenant
       label: "Tenant name"

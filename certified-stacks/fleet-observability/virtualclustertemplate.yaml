@@ -1,0 +1,98 @@
+# Bundled: the smallest template that creates a cluster reporting to Fleet Observability.
+#
+# It adds exactly three things to a plain shared-node cluster: the observability integration
+# (Platform delivers the metrics credentials), the Argo CD integration (every Stack task is an
+# Argo CD Application) and one deploy.stacks entry that installs the matching Stack. Those three
+# blocks are what an operator pastes into their own cluster templates; this template exists so a
+# cluster can be created with no template of your own.
+#
+# No Stack parameter is passed through. A StackInstance re-resolves its StackTemplate on every
+# reconcile, so Stack defaults reach every cluster created here, now and after upgrades. A value
+# passed in deploy.stacks.parameters is pinned on that cluster's StackInstance and stops
+# following the Stack default; pass one only in a copy of this template, for a fleet that needs
+# a different value (see example/).
+#
+# Private nodes: start from example/vcluster-template-gpu-private-nodes.yaml or
+# example/vcluster-template-gpu-manual-nodes.yaml instead, or add the same three blocks to your
+# private-nodes template; private nodes need the host Stack's LoadBalancer connector.
+apiVersion: management.loft.sh/v1
+kind: VirtualClusterTemplate
+metadata:
+  name: fleet-observability-tenant
+  labels:
+    app.kubernetes.io/part-of: fleet-observability-stack
+  annotations:
+    vcluster.com/certified: "true"
+spec:
+  displayName: Fleet Observability tenant
+  description: A shared-node cluster that reports metrics to Fleet Observability, with or without the NVIDIA GPU exporters, installed through deploy.stacks with the Stack's defaults.
+  parameters:
+    - variable: connector
+      label: Observability Connector
+      description: Connector ID the fleet-observability-host Stack created.
+      type: string
+      required: true
+      defaultValue: fleet-observability
+      validation: '^[a-z0-9][a-z0-9-]{0,50}$'
+      section: Observability
+    - variable: platformNamespace
+      label: Platform Namespace
+      description: Namespace vCluster Platform and the observability gateway run in. Used by the shared-node DNS mapping that lets the collector reach a ClusterIP connector.
+      type: string
+      required: true
+      defaultValue: vcluster-platform
+      section: Observability
+    - variable: argoConnector
+      label: Argo CD Connector
+      description: Existing Platform Argo CD connector name.
+      type: string
+      required: true
+      section: Argo CD
+    - variable: gpu
+      label: GPU Exporters
+      description: Install the NVIDIA GPU Operator, Fleet Intelligence Agent, tenant monitoring and health checks once a GPU node is schedulable (the fleet-observability-gpu-cluster Stack). Off installs the collector only.
+      type: boolean
+      defaultValue: "false"
+      section: Nodes
+  template:
+    instanceTemplate:
+      metadata:
+        labels:
+          # Template syncs propagate changes to the deploy.stacks entry.
+          loft.sh/stacks-sync: "true"
+    helmRelease:
+      chart:
+        name: vcluster
+        repo: https://charts.loft.sh
+        # integrations.observability needs 0.38 or later.
+        # renovate: datasource=github-releases depName=loft-sh/vcluster extractVersion=^v(?<version>.+)$
+        version: "0.38.0-alpha.7"
+      values: |-
+        # Shared nodes: the collector resolves the gateway's in-cluster Service name through this
+        # mapping. Not needed with a LoadBalancer connector, and not applicable to private nodes.
+        controlPlane:
+          coredns:
+            enabled: true
+            embedded: true
+
+        networking:
+          resolveDNS:
+            - service: {{ printf "%s/gateway-%s" .Values.platformNamespace .Values.connector | quote }}
+              target:
+                hostService: {{ printf "%s/gateway-%s" .Values.platformNamespace .Values.connector | quote }}
+
+        integrations:
+          observability:
+            enabled: true
+            connector: {{ .Values.connector | quote }}
+          argoCD:
+            enabled: true
+            connector: {{ .Values.argoConnector | quote }}
+
+        deploy:
+          stacks:
+            - name: observability
+              displayName: Fleet Observability
+              templateRef:
+                name: fleet-observability-{{ if eq (toString .Values.gpu) "true" }}gpu-{{ end }}cluster
+              prunePolicy: Prune

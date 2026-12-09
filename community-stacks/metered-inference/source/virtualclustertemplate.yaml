@@ -37,8 +37,6 @@ spec:
     A tenant cluster on KubeVirt VMs serving one open-weights model on an OpenAI-compatible
     endpoint, published with its own hostname and certificate and token-metered by the control
     plane cluster's shared inference Gateway.
-  owner:
-    user: admin
   parameters:
     - variable: modelURL
       label: Model

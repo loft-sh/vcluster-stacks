@@ -24,6 +24,7 @@ The Certified Stacks catalog currently contains these integrations:
 | [NVIDIA Dynamo](certified-stacks/nvidia-dynamo/) | One runtime per tenant cluster or control plane cluster | NVIDIA Dynamo operator, NATS, and etcd |
 | [Saturn Cloud Enterprise](certified-stacks/saturn) | One installation per tenant cluster or control plane cluster | Saturn Cloud Helm operator and the Saturn Cloud Enterprise components it installs |
 | [NVIDIA NVKE management plane](certified-stacks/nvidia-nvke-mgmt/) | One installation per tenant cluster, from your own NVKR release | Release verification, cert-manager, nktp, PostgreSQL, SPIRE, Temporal, and the NVKE controller |
+| [NVIDIA NVSentinel](certified-stacks/nvsentinel/) | One installation per cluster that runs the NVIDIA GPU Operator | NVSentinel GPU health monitoring through DCGM, fault quarantine, and optional drain, Slinky drain, and remediation |
 
 For Run:ai, see [NVIDIA Run:ai integration guide](https://www.vcluster.com/docs/platform/next/integrations/certified-stacks/runai) to choose a deployment model and understand its prerequisites.
 

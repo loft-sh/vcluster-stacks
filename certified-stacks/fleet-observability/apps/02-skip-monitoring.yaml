@@ -1,0 +1,84 @@
+# Do-nothing App for the tenant monitoring tasks (monitoring, gpurules, healthchecks) when their
+# switch is off. A StackTemplate task cannot be skipped, so a task whose switch is off points its
+# templateRef at this App instead, the pattern the certified Run:ai Stack uses for its GPU
+# Operator step.
+#
+# It deploys into the same namespace as the real Apps (monitoring), because a task's AppInstance
+# keeps the release namespace it was created with: a skip App elsewhere would make the real App
+# land in the wrong namespace when the switch is flipped on later.
+#
+# It installs one marker ConfigMap so `kubectl -n monitoring get cm` answers "why is there no
+# Prometheus here" without anyone reading the Stack. Every parameter the three tasks pass is
+# declared here, unused, as strings; the real Apps validate the types.
+apiVersion: management.loft.sh/v1
+kind: App
+metadata:
+  name: fleet-observability-skip-monitoring
+  labels:
+    app.kubernetes.io/part-of: fleet-observability-stack
+  annotations:
+    vcluster.com/certified: "true"
+spec:
+  displayName: Fleet Observability - Skipped Monitoring Task
+  description: Installs nothing but a marker ConfigMap. Used by the tenant monitoring tasks when their switch is off.
+  defaultNamespace: monitoring
+  config:
+    manifests: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: {{ .Release.Name }}-skipped
+      data:
+        reason: "This task is switched off on the StackInstance (tenantMonitoring or healthChecks)."
+  parameters:
+    - variable: alertReceiver
+      label: Ignored
+      type: string
+    - variable: alertWebhookUrl
+      label: Ignored
+      type: password
+    - variable: alertPagerDutyRoutingKey
+      label: Ignored
+      type: password
+    - variable: grafanaAdminPassword
+      label: Ignored
+      type: password
+    - variable: retention
+      label: Ignored
+      type: string
+    - variable: healthCheckSchedule
+      label: Ignored
+      type: string
+    - variable: diagLevel
+      label: Ignored
+      type: string
+    - variable: ncclTests
+      label: Ignored
+      type: string
+    - variable: gpuBurn
+      label: Ignored
+      type: string
+    - variable: gpuBurnSeconds
+      label: Ignored
+      type: string
+    - variable: ibWriteBw
+      label: Ignored
+      type: string
+    - variable: nvbandwidth
+      label: Ignored
+      type: string
+    - variable: cordonOnFailure
+      label: Ignored
+      type: string
+    - variable: ncclMinBusBandwidth
+      label: Ignored
+      type: string
+    - variable: jobTimeoutMinutes
+      label: Ignored
+      type: string
+    - variable: burnInGpuBurnSeconds
+      label: Ignored
+      type: string
+    - variable: burnInTimeoutMinutes
+      label: Ignored
+      type: string

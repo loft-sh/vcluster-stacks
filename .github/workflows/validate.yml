@@ -20,10 +20,18 @@ on:
       - 'certified-stacks/nvidia-dynamo/**'
       - 'certified-stacks/saturn/**'
       - 'certified-stacks/nvidia-nvke-mgmt/**'
+      - 'certified-stacks/nvsentinel/**'
+      - 'certified-stacks/fleet-observability/**'
       - 'community-stacks/openclaw/**'
       - 'community-stacks/metered-inference/**'
       - 'community-stacks/nvidia-gpu-operator/**'
+      - 'community-stacks/radar/**'
+      - 'community-stacks/agent-sandboxes/**'
+      - 'certified-stacks/**'
+      - 'community-stacks/**'
+      - 'catalog/**'
       - '.github/workflows/validate.yml'
+      - '.github/stackcatalog-matcher.json'
   pull_request:
     branches: [main]
     paths:
@@ -31,10 +39,18 @@ on:
       - 'certified-stacks/nvidia-dynamo/**'
       - 'certified-stacks/saturn/**'
       - 'certified-stacks/nvidia-nvke-mgmt/**'
+      - 'certified-stacks/nvsentinel/**'
+      - 'certified-stacks/fleet-observability/**'
       - 'community-stacks/openclaw/**'
       - 'community-stacks/metered-inference/**'
       - 'community-stacks/nvidia-gpu-operator/**'
+      - 'community-stacks/radar/**'
+      - 'community-stacks/agent-sandboxes/**'
+      - 'certified-stacks/**'
+      - 'community-stacks/**'
+      - 'catalog/**'
       - '.github/workflows/validate.yml'
+      - '.github/stackcatalog-matcher.json'
 
 permissions:
   contents: read
@@ -44,6 +60,26 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  catalog:
+    name: Check catalog
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install catalog tool prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes python3-yaml python3-jsonschema
+      - name: Run catalog tool unit tests
+        run: python3 -B -m unittest discover -s catalog
+      - name: Check stack.json files
+        run: |
+          # Turns the tool's "error: <file>: ..." and "warning: <file>: ..." lines into annotations.
+          echo "::add-matcher::.github/stackcatalog-matcher.json"
+          python3 catalog/stackcatalog.py check
+
   validate:
     name: Render and validate
     runs-on: large-8_32
@@ -52,7 +88,7 @@ jobs:
       # renovate: datasource=github-releases depName=loft-sh/vcluster
       VCLUSTER_VERSION: ${{ github.event.inputs.vcluster_version || 'v0.37.7' }}
       # renovate: datasource=github-releases depName=loft-sh/loft extractVersion=^v(?<version>.+)$
-      PLATFORM_VERSION: ${{ github.event.inputs.platform_version || '4.12.6' }}
+      PLATFORM_VERSION: ${{ github.event.inputs.platform_version || '4.12.7' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,7 +110,7 @@ jobs:
       - name: Set up manifest validation prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install --yes ripgrep python3-yaml
+          sudo apt-get install --yes ripgrep python3-yaml jq
       - name: Render Run:ai manifests
         run: ./certified-stacks/run-ai/render.sh --check
       - name: Check NVIDIA Dynamo manifests
@@ -83,12 +119,20 @@ jobs:
         run: ./certified-stacks/saturn/test-certified-manifests.sh
       - name: Check NVIDIA NVKE management plane manifests
         run: ./certified-stacks/nvidia-nvke-mgmt/test-certified-manifests.sh
+      - name: Check NVSentinel manifests
+        run: ./certified-stacks/nvsentinel/test-certified-manifests.sh
+      - name: Check Fleet Observability manifests
+        run: ./certified-stacks/fleet-observability/test-certified-manifests.sh
       - name: Check OpenClaw manifests
         run: ./community-stacks/openclaw/test-manifests.sh
       - name: Check metered inference manifests
         run: ./community-stacks/metered-inference/test-manifests.sh
       - name: Check NVIDIA GPU Operator manifests
         run: ./community-stacks/nvidia-gpu-operator/test-manifests.sh
+      - name: Check Radar manifests
+        run: ./community-stacks/radar/test-manifests.sh
+      - name: Check Agent Sandboxes manifests
+        run: ./community-stacks/agent-sandboxes/test-manifests.sh
       - name: Start vCluster Platform
         env:
           # Fail inside the job's timeout so the diagnostics step below can run. Default is 10m.
@@ -142,9 +186,12 @@ jobs:
             certified-stacks/nvidia-dynamo
             certified-stacks/saturn
             certified-stacks/nvidia-nvke-mgmt
+            certified-stacks/nvsentinel
             community-stacks/openclaw
             community-stacks/metered-inference
             community-stacks/nvidia-gpu-operator
+            community-stacks/radar
+            community-stacks/agent-sandboxes
           )
           # NUL-separated *.yaml/*.yml files under $1 whose top-level documents are Platform
           # objects (apiVersion <group>.loft.sh/...). Supporting plain Kubernetes manifests, such

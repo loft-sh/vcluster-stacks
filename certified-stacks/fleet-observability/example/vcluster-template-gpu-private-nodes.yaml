@@ -1,0 +1,133 @@
+# Example, not bundled: a cluster with private GPU nodes that reports to Fleet Observability from
+# first boot, with the GPU exporters installed by the fleet-observability-gpu-cluster Stack.
+#
+# Copy it, set the node provider values for your fleet, apply example/nodeprofiles.yaml, then
+# apply this template. The observability connector must be exposed with a LoadBalancer: a
+# cluster on private nodes cannot reach the gateway's in-cluster Service name.
+#
+# Modeled on community-stacks/nvidia-gpu-operator/virtualclustertemplate.yaml.
+apiVersion: management.loft.sh/v1
+kind: VirtualClusterTemplate
+metadata:
+  name: fleet-observability-gpu-private-nodes
+  labels:
+    app.kubernetes.io/part-of: fleet-observability-stack
+spec:
+  displayName: Fleet Observability - GPU Private Nodes
+  description: Private GPU and CPU node pools, reporting to Fleet Observability with GPU exporters installed by a Stack.
+  owner:
+    user: admin
+  parameters:
+    - variable: connector
+      label: Observability Connector
+      description: Connector ID the fleet-observability-host Stack created.
+      type: string
+      required: true
+      defaultValue: fleet-observability
+      section: Observability
+    - variable: argoConnector
+      label: Argo CD Connector
+      description: Existing Platform Argo CD connector name.
+      type: string
+      required: true
+      section: Argo CD
+    - variable: gpuNodeProvider
+      label: GPU Node Provider
+      type: string
+      required: true
+      section: Node Pools
+    - variable: gpuNodeType
+      label: GPU Node Type
+      description: Value of the provider's vcluster.com/profile node type property for GPU machines.
+      type: string
+      required: true
+      section: Node Pools
+    - variable: gpuNodeCount
+      label: GPU Worker Count
+      type: number
+      required: true
+      defaultValue: "1"
+      min: 1
+      section: Node Pools
+    - variable: cpuNodeProvider
+      label: CPU Node Provider
+      description: May be the same provider as the GPU pool.
+      type: string
+      required: true
+      section: Node Pools
+    - variable: cpuNodeType
+      label: CPU Node Type
+      description: Size it for about 15 pods.
+      type: string
+      required: true
+      section: Node Pools
+  template:
+    instanceTemplate:
+      metadata:
+        labels:
+          loft.sh/stacks-sync: "true"
+    helmRelease:
+      chart:
+        name: vcluster
+        repo: https://charts.loft.sh
+        # integrations.observability needs 0.38 or later.
+        # renovate: datasource=github-releases depName=loft-sh/vcluster extractVersion=^v(?<version>.+)$
+        version: "0.38.0-alpha.7"
+      values: |-
+        privateNodes:
+          enabled: true
+          vpn:
+            enabled: true
+          autoNodes:
+            - provider: {{ .Values.gpuNodeProvider | quote }}
+              static:
+                - name: gpu
+                  profile: fleet-observability-gpu-compute
+                  quantity: {{ .Values.gpuNodeCount }}
+                  nodeTypeSelector:
+                    - property: vcluster.com/profile
+                      operator: In
+                      values:
+                        - {{ .Values.gpuNodeType | quote }}
+        {{- if ne .Values.gpuNodeProvider .Values.cpuNodeProvider }}
+            - provider: {{ .Values.cpuNodeProvider | quote }}
+              static:
+        {{- end }}
+                - name: cpu
+                  profile: fleet-observability-cpu-services
+                  quantity: 1
+                  nodeTypeSelector:
+                    - property: vcluster.com/profile
+                      operator: In
+                      values:
+                        - {{ .Values.cpuNodeType | quote }}
+
+        controlPlane:
+          backingStore:
+            etcd:
+              embedded:
+                enabled: true
+
+        integrations:
+          observability:
+            enabled: true
+            connector: {{ .Values.connector | quote }}
+          argoCD:
+            enabled: true
+            connector: {{ .Values.argoConnector | quote }}
+
+        deploy:
+          cni:
+            flannel:
+              enabled: true
+          stacks:
+            - name: observability
+              displayName: Fleet Observability (GPU)
+              templateRef:
+                name: fleet-observability-gpu-cluster
+              prunePolicy: Prune
+              # Only values that differ from the Stack's defaults. Each one is pinned on the
+              # cluster's StackInstance and stops following the Stack default.
+              parameters:
+                cpuNodeSelector: fleet-observability.vcluster.com/pool=cpu-services
+                gpuNodeSelector: fleet-observability.vcluster.com/pool=gpu-compute
