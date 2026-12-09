@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "name": "fleet-observability",
+  "displayName": "Fleet Observability",
+  "description": "GPU fleet metrics, dashboards, and active health checks.",
+  "author": "vCluster Labs",
+  "readme": "README.md",
+  "platformVersion": ">=5.1.0",
+  "members": [
+    "stacktemplate-*.yaml",
+    "virtualclustertemplate.yaml",
+    "apps/*.yaml"
+  ]
+}

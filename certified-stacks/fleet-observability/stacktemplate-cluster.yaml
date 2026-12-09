@@ -1,0 +1,75 @@
+# Fleet Observability for one cluster: the cluster collector, reading the metrics-writer Secret
+# that vCluster Platform delivers when the cluster's vcluster.yaml sets
+# integrations.observability.
+#
+# One task, referencing the ArgoCDApplicationTemplate that Platform bundles (cluster-collector).
+# The Stack exists so a VirtualClusterTemplate can install it through deploy.stacks, and so the
+# GPU variant (stacktemplate-gpu-cluster.yaml) shares its parameters.
+#
+# Needs vCluster Platform 5.1.0 or later and vCluster 0.38 or later for credential delivery.
+apiVersion: management.loft.sh/v1
+kind: StackTemplate
+metadata:
+  name: fleet-observability-cluster
+  labels:
+    app.kubernetes.io/part-of: fleet-observability-stack
+  annotations:
+    vcluster.com/certified: "true"
+spec:
+  displayName: Fleet Observability - Cluster
+  description: >-
+    Installs the Fleet Observability cluster collector. The cluster must have
+    integrations.observability enabled so Platform delivers the metrics-writer Secret.
+  parameters:
+    - variable: argoProject
+      label: Argo CD Project
+      description: Argo CD project the collector Application belongs to.
+      type: string
+      required: true
+      defaultValue: default
+      section: Argo CD
+    - variable: collectorNamespace
+      label: Collector Namespace
+      description: >-
+        Namespace for the collectors. Must match the namespace Platform delivers the metrics-writer
+        Secret to (integrations.observability.gatewaySecret.namespace, default observability).
+      type: string
+      required: true
+      defaultValue: observability
+      section: Collector
+    - variable: gatewaySecretName
+      label: Metrics-Writer Secret Name
+      description: >-
+        Name of the delivered Secret in the collector namespace
+        (integrations.observability.gatewaySecret.name, default metrics-writer).
+      type: string
+      required: true
+      defaultValue: metrics-writer
+      section: Collector
+    - variable: collectionInterval
+      label: Collection Interval
+      description: Scrape interval for the jobs the collector scrapes itself.
+      type: string
+      required: true
+      defaultValue: 30s
+      section: Collector
+    - variable: otlpCaData
+      label: Gateway CA (PEM)
+      description: >-
+        Only for clusters without delivery. Overrides the ca.crt in the metrics-writer Secret.
+        Leave empty when Platform delivers the Secret.
+      type: multiline
+      section: Collector
+  tasks:
+    - name: collector
+      timeout: 15m0s
+      argoCDApplication:
+        templateRef:
+          name: cluster-collector
+        parameters:
+          destinationNamespace: '{{ .Values.collectorNamespace }}'
+          project: '{{ .Values.argoProject }}'
+          gatewaySecretName: '{{ .Values.gatewaySecretName }}'
+          collectionInterval: '{{ .Values.collectionInterval }}'
+          otlpCaData: '{{ .Values.otlpCaData }}'
+          collectLogs: "false"

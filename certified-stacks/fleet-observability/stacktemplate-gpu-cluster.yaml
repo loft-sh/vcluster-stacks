@@ -1,0 +1,541 @@
+# Fleet Observability for a cluster with GPU nodes: the cluster collector, the GPU exporters the
+# bundled dashboards read, and tenant-level monitoring with weekly active health checks on idle
+# GPU nodes, gated on GPUs the scheduler can actually see.
+#
+# Argo CD installs every chart. The collector and Fleet Intelligence Agent tasks reference
+# ArgoCDApplicationTemplates vCluster Platform bundles. The GPU Operator task carries
+# the bundled template's Argo CD spec inline because the bundled template cannot take extra DCGM
+# fields through its parameters; the inline copy adds nine utilization and error fields (SM active,
+# SM occupancy, ECC SBE and DBE volatile totals, NVLink RX and TX bytes, and the NVLink CRC,
+# recovery and replay error totals Hopper and later GPUs report) and the ServiceMonitor.
+# test-certified-manifests.sh checks the copy against the bundled template.
+#
+# Switches. A StackTemplate task cannot be skipped, so a task whose switch is off points its
+# templateRef at a do-nothing App in the same namespace (the certified Run:ai pattern):
+#   tenantMonitoring  kube-prometheus-stack in `monitoring` (Prometheus, Alertmanager, Grafana
+#                     with Editors, node-exporter, kube-state-metrics) and the GPU alert rules
+#   healthChecks      weekly dcgmi diag, nccl-tests and gpu-burn on idle GPU nodes (ib_write_bw
+#                     and nvbandwidth behind their own switches) plus a suspended burn-in CronJob;
+#                     failed nodes are cordoned unless cordonOnFailure is off
+#   profilingForAllUsers  NVreg_RestrictProfilingToAdminUsers=0 for an operator-managed driver
+#                     (off by default; no effect with driverPreinstalled)
+#
+# Every GPU component stays in its default namespace: the bundled collector scrapes
+# gpu-operator and fleet-intelligence by name, and the evaluator looks in monitoring.
+#
+# Tasks:
+#   monitoring    app: kube-prometheus-stack (or skip); first, its CRDs are needed below
+#   driverconfig  app: the GPU Operator's kernel module parameter ConfigMap, before the operator
+#   collector     argoCDApplication: the cluster collector, reading the delivered metrics-writer Secret
+#   gpuoperator   argoCDApplication (inline): the NVIDIA GPU Operator with the extra DCGM fields
+#   gpuready      app: waits for minGPUs allocatable GPUs, publishes gpucount
+#   dcgmready     app: waits for the nvidia-dcgm DaemonSet to finish rolling out
+#   fleetagent    argoCDApplication: NVIDIA Fleet Intelligence Agent (gpud)
+#   gpurules      app: PrometheusRule with the GPU alerts and the GPU monitoring dashboard (or skip)
+#   healthchecks  app: the active health-check CronJobs (or skip)
+#
+# Timeouts: every App `timeout` stays below the Platform per-deploy cap of 30m, and each task
+# timeout exceeds its App timeout. Durations carry seconds (15m0s) because metav1.Duration
+# normalizes on write and a GitOps copy written as 15m drifts forever.
+#
+# Needs vCluster Platform 5.1.0 or later and vCluster 0.38 or later for credential delivery.
+apiVersion: management.loft.sh/v1
+kind: StackTemplate
+metadata:
+  name: fleet-observability-gpu-cluster
+  labels:
+    app.kubernetes.io/part-of: fleet-observability-stack
+  annotations:
+    vcluster.com/certified: "true"
+spec:
+  displayName: Fleet Observability - GPU Cluster
+  description: >-
+    Installs the Fleet Observability cluster collector, the NVIDIA GPU Operator with dcgm-exporter
+    and extra DCGM fields, the Fleet Intelligence Agent, tenant monitoring with GPU
+    alert rules, and weekly active GPU health checks into a cluster with GPU nodes.
+  parameters:
+    - variable: argoProject
+      label: Argo CD Project
+      description: Argo CD project every task's Application belongs to. It must permit the NVIDIA chart sources.
+      type: string
+      required: true
+      defaultValue: default
+      section: Argo CD
+    - variable: collectorNamespace
+      label: Collector Namespace
+      description: >-
+        Namespace for the collectors. Must match the namespace Platform delivers the metrics-writer
+        Secret to (integrations.observability.gatewaySecret.namespace, default observability).
+      type: string
+      required: true
+      defaultValue: observability
+      section: Collector
+    - variable: gatewaySecretName
+      label: Metrics-Writer Secret Name
+      description: Name of the delivered Secret in the collector namespace (default metrics-writer).
+      type: string
+      required: true
+      defaultValue: metrics-writer
+      section: Collector
+    - variable: collectionInterval
+      label: Collection Interval
+      description: Scrape interval for the jobs the collector scrapes itself.
+      type: string
+      required: true
+      defaultValue: 30s
+      section: Collector
+    - variable: otlpCaData
+      label: Gateway CA (PEM)
+      description: Only for clusters without delivery. Overrides the ca.crt in the metrics-writer Secret.
+      type: multiline
+      section: Collector
+    - variable: tenantMonitoring
+      label: Tenant Monitoring
+      description: >-
+        kube-prometheus-stack in the monitoring namespace with Alertmanager, Grafana (signed-in
+        users are Editors), node-exporter and kube-state-metrics, plus the GPU alert rules and the
+        GPU monitoring dashboard.
+      type: boolean
+      defaultValue: "true"
+      section: Tenant Monitoring
+    - variable: alertReceiver
+      label: Alert Receiver Type
+      description: >-
+        How Alertmanager delivers every alert. webhook posts Alertmanager's own JSON payload to
+        alertWebhookUrl (an endpoint that accepts it, not a Slack or PagerDuty URL). slack posts to
+        a Slack incoming webhook at alertWebhookUrl. pagerduty sends Events API v2 events with
+        alertPagerDutyRoutingKey.
+      type: string
+      options:
+        - webhook
+        - slack
+        - pagerduty
+      defaultValue: webhook
+      section: Tenant Monitoring
+    - variable: alertWebhookUrl
+      label: Alert Webhook URL
+      description: >-
+        For the webhook and slack receivers. A credential: anyone holding it can post to the
+        destination. Empty (with no PagerDuty routing key) keeps alerts visible in Alertmanager and
+        Grafana only.
+      type: password
+      section: Tenant Monitoring
+    - variable: alertPagerDutyRoutingKey
+      label: PagerDuty Routing Key
+      description: Integration key of a PagerDuty Events API v2 integration, for the pagerduty receiver.
+      type: password
+      section: Tenant Monitoring
+    - variable: grafanaAdminPassword
+      label: Tenant Grafana Admin Password
+      description: Empty lets the chart generate one; read it from the grafana Secret in the monitoring namespace (key admin-password).
+      type: password
+      section: Tenant Monitoring
+    - variable: healthChecks
+      label: Active Health Checks
+      description: Weekly dcgmi diag, nccl-tests and gpu-burn on idle GPU nodes, recorded as node labels, ConfigMaps and Job status, plus a suspended burn-in CronJob for new nodes.
+      type: boolean
+      defaultValue: "true"
+      section: Health Checks
+    - variable: healthCheckSchedule
+      label: Health Check Schedule
+      description: Cron schedule for every check. Default Sunday 03:00.
+      type: string
+      required: true
+      defaultValue: "0 3 * * 0"
+      section: Health Checks
+    - variable: diagLevel
+      label: dcgmi diag Level
+      description: 1 quick, 2 medium, 3 long (default), 4 adds the extended diagnostics.
+      type: number
+      required: true
+      defaultValue: "3"
+      min: 1
+      max: 4
+      section: Health Checks
+    - variable: ncclTests
+      label: Run nccl-tests
+      type: boolean
+      defaultValue: "true"
+      section: Health Checks
+    - variable: gpuBurn
+      label: Run gpu-burn
+      description: Full GPU load with tensor cores for gpuBurnSeconds on each idle node, every week. Community image.
+      type: boolean
+      defaultValue: "true"
+      section: Health Checks
+    - variable: gpuBurnSeconds
+      label: gpu-burn Duration (seconds)
+      type: number
+      required: true
+      defaultValue: "300"
+      min: 30
+      section: Health Checks
+    - variable: ibWriteBw
+      label: Run ib_write_bw
+      description: >-
+        Loopback smoke test on the node's RDMA device, not the pairwise two-node test. A node
+        without an InfiniBand or RoCE NIC fails it, so enable it only where every GPU node has one.
+      type: boolean
+      defaultValue: "false"
+      section: Health Checks
+    - variable: nvbandwidth
+      label: Run nvbandwidth
+      description: Host-to-device and device-to-host copy-engine bandwidth on every GPU (PCIe validation). Community image on CUDA 12.8; needs driver 570 or newer.
+      type: boolean
+      defaultValue: "false"
+      section: Health Checks
+    - variable: cordonOnFailure
+      label: Cordon a Node That Fails a Check
+      description: On cordons and labels a node that fails a check, so the scheduler stops placing work on it. Off records the result only.
+      type: boolean
+      defaultValue: "true"
+      section: Health Checks
+    - variable: ncclMinBusBandwidth
+      label: nccl Minimum Bus Bandwidth (GB/s)
+      description: The nccl check fails when the average bus bandwidth is below this. 0 disables the threshold; set it from a known-good run on your hardware.
+      type: number
+      required: true
+      defaultValue: "0"
+      min: 0
+      section: Health Checks
+    - variable: burnInGpuBurnSeconds
+      label: Burn-in gpu-burn Duration (seconds)
+      description: How long the suspended gpu-healthcheck-burn-in CronJob runs gpu-burn on each node.
+      type: number
+      required: true
+      defaultValue: "7200"
+      min: 30
+      section: Health Checks
+    - variable: burnInTimeoutMinutes
+      label: Burn-in Per-Check Timeout (minutes)
+      description: Must exceed dcgmi diag level 4 (up to two hours) and the burn-in gpu-burn duration.
+      type: number
+      required: true
+      defaultValue: "180"
+      min: 10
+      section: Health Checks
+    - variable: gpuNodeSelector
+      label: GPU Node Selector
+      description: >-
+        Optional key=value label selector for the nodes that count toward minGPUs. Empty counts
+        every node.
+      type: string
+      section: Node Pools
+    - variable: cpuNodeSelector
+      label: Gate Job Node Selector
+      description: Optional key=value label selector for the node that runs the gate Jobs. Keep them off GPU nodes with taints.
+      type: string
+      section: Node Pools
+    - variable: minGPUs
+      label: Minimum Allocatable GPUs
+      description: How many GPUs the scheduler must advertise before the GPU exporters start.
+      type: number
+      required: true
+      defaultValue: "1"
+      min: 1
+      section: Node Pools
+    - variable: driverPreinstalled
+      label: NVIDIA Driver Preinstalled
+      description: Enable when the node OS image already contains the NVIDIA driver. The GPU Operator then skips the driver.
+      type: boolean
+      defaultValue: "false"
+      section: GPU Operator
+    - variable: profilingForAllUsers
+      label: GPU Profiling for All Users
+      description: >-
+        Loads the operator-managed driver with NVreg_RestrictProfilingToAdminUsers=0, so ncu and
+        other profilers work without root. This exposes GPU performance counters to every user on
+        the node (NVIDIA restricts them by default since CVE-2018-6260). Changing it reloads the
+        driver, which restarts the GPU workloads on each node. No effect with driverPreinstalled:
+        set the module parameter on the host instead.
+      type: boolean
+      defaultValue: "false"
+      section: GPU Operator
+    - variable: gpuOperatorVersion
+      label: GPU Operator Version
+      type: string
+      required: true
+      section: Versions
+      # renovate: datasource=helm depName=gpu-operator registryUrl=https://helm.ngc.nvidia.com/nvidia
+      defaultValue: v26.3.3
+    - variable: fleetIntelligenceAgentVersion
+      label: Fleet Intelligence Agent Chart Version
+      type: string
+      required: true
+      section: Versions
+      defaultValue: 1.3.0
+  publishedOutputs:
+    - name: gpucount
+      fromTask:
+        task: gpuready
+        output: gpucount
+  tasks:
+    # First: the GPU Operator's ServiceMonitor and the rules below need
+    # the Prometheus Operator CRDs this chart installs.
+    - name: monitoring
+      timeout: 20m0s
+      app:
+        templateRef:
+          name: 'fleet-observability-{{ if eq (toString .Values.tenantMonitoring) "true" }}kube-prometheus-stack{{ else }}skip-monitoring{{ end }}'
+        parameters:
+          alertReceiver: '{{ .Values.alertReceiver }}'
+          alertWebhookUrl: '{{ .Values.alertWebhookUrl }}'
+          alertPagerDutyRoutingKey: '{{ .Values.alertPagerDutyRoutingKey }}'
+          grafanaAdminPassword: '{{ .Values.grafanaAdminPassword }}'
+          retention: 10d
+    - name: collector
+      timeout: 15m0s
+      argoCDApplication:
+        templateRef:
+          name: cluster-collector
+        parameters:
+          destinationNamespace: '{{ .Values.collectorNamespace }}'
+          project: '{{ .Values.argoProject }}'
+          gatewaySecretName: '{{ .Values.gatewaySecretName }}'
+          collectionInterval: '{{ .Values.collectionInterval }}'
+          otlpCaData: '{{ .Values.otlpCaData }}'
+          collectLogs: "false"
+    # Kernel module parameters for an operator-managed driver. The ConfigMap must exist before the
+    # GPU Operator's driver DaemonSet mounts it, so this runs first; with profilingForAllUsers off
+    # it holds no parameters and the operator does not reference it.
+    - name: driverconfig
+      timeout: 10m0s
+      app:
+        templateRef:
+          name: fleet-observability-gpu-driver-config
+        parameters:
+          profilingForAllUsers: '{{ .Values.profilingForAllUsers | toString }}'
+    # The NVIDIA GPU Operator. An inline copy of the Argo CD spec Platform bundles as
+    # nvidia-gpu-operator, reduced to this Stack's parameters, with dcgm-exporter configured for
+    # per-pod attribution, the bundled field list plus nine extra fields, and a
+    # ServiceMonitor for the tenant Prometheus. Only Stack parameters appear in it: the Stack
+    # renders the whole task before Argo CD sees it.
+    - name: gpuoperator
+      dependsOn:
+        - monitoring
+        - driverconfig
+      timeout: 45m0s
+      argoCDApplication:
+        template:
+          spec:
+            destination:
+              namespace: gpu-operator
+            project: '{{ .Values.argoProject }}'
+            source:
+              repoURL: https://helm.ngc.nvidia.com/nvidia
+              chart: gpu-operator
+              targetRevision: '{{ .Values.gpuOperatorVersion }}'
+              helm:
+                releaseName: gpu-operator
+                values: |
+                  operator:
+                    defaultRuntime: "containerd"
+                  driver:
+                    enabled: {{ if eq (toString .Values.driverPreinstalled) "true" }}false{{ else }}true{{ end }}
+                    version: "595.91.07"
+                    # Kernel module parameters from the driverconfig task's ConfigMap, only with
+                    # profilingForAllUsers on.
+                    kernelModuleConfig:
+                      name: "{{ if eq (toString .Values.profilingForAllUsers) "true" }}fleet-observability-kernel-module-params{{ end }}"
+                    nvidiaDriverCRD:
+                      enabled: false
+                      deployDefaultCR: true
+                      driverType: "gpu"
+                    repository: "nvcr.io/nvidia"
+                    image: "driver"
+                  toolkit:
+                    enabled: true
+                  devicePlugin:
+                    enabled: true
+                  cdi:
+                    enabled: true
+                  mig:
+                    strategy: "single"
+                  migManager:
+                    enabled: false
+                  dcgm:
+                    # Standalone DCGM host engine (nvidia-dcgm). The Fleet Intelligence Agent
+                    # and the dcgmready gate depend on it.
+                    enabled: true
+                  dcgmExporter:
+                    enabled: true
+                    repository: "nvcr.io/nvidia/k8s"
+                    image: "dcgm-exporter"
+                    version: "4.5.3-4.8.2-distroless"
+                    # Per-pod GPU attribution. Without these the GPU dashboards cannot tell
+                    # which workload used a GPU.
+                    enablePodLabels: true
+                    enablePodUID: true
+                    config:
+                      create: true
+                      name: custom-dcgm-exporter-metrics
+                      data: |-
+                        # Format: DCGM field, Prometheus metric type, help message. Supplying config.data replaces the exporter default set, so every metric the shipped dashboards query must be listed here.
+                        # The first block is the list Platform's bundled nvidia-gpu-operator template ships.
+                        DCGM_FI_DEV_SM_CLOCK,  gauge, SM clock frequency (in MHz).
+                        DCGM_FI_DEV_MEM_CLOCK, gauge, Memory clock frequency (in MHz).
+                        DCGM_FI_DEV_MEMORY_TEMP, gauge, Memory temperature (in C).
+                        DCGM_FI_DEV_GPU_TEMP,    gauge, GPU temperature (in C).
+                        DCGM_FI_DEV_POWER_USAGE,              gauge, Power draw (in W).
+                        DCGM_FI_DEV_TOTAL_ENERGY_CONSUMPTION, counter, Total energy consumption since boot (in mJ).
+                        DCGM_FI_DEV_PCIE_REPLAY_COUNTER, counter, Total number of PCIe retries.
+                        DCGM_FI_DEV_GPU_UTIL,      gauge, GPU utilization (in %).
+                        DCGM_FI_DEV_MEM_COPY_UTIL, gauge, Memory utilization (in %).
+                        DCGM_FI_DEV_ENC_UTIL,      gauge, Encoder utilization (in %).
+                        DCGM_FI_DEV_DEC_UTIL,      gauge, Decoder utilization (in %).
+                        DCGM_FI_DEV_XID_ERRORS,    gauge, Value of the last XID error encountered.
+                        DCGM_FI_DEV_FB_FREE, gauge, Framebuffer memory free (in MiB).
+                        DCGM_FI_DEV_FB_USED, gauge, Framebuffer memory used (in MiB).
+                        DCGM_FI_DEV_FB_RESERVED, gauge, Framebuffer memory reserved (in MiB).
+                        DCGM_FI_DEV_NVLINK_BANDWIDTH_TOTAL, gauge, Total number of NVLink bandwidth counters for all lanes.
+                        DCGM_FI_DEV_VGPU_LICENSE_STATUS, gauge, vGPU License status.
+                        DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS, counter, Number of remapped rows for uncorrectable errors.
+                        DCGM_FI_DEV_CORRECTABLE_REMAPPED_ROWS,   counter, Number of remapped rows for correctable errors.
+                        DCGM_FI_DEV_ROW_REMAP_FAILURE,           gauge,   Whether remapping of rows has failed.
+                        DCGM_FI_DRIVER_VERSION, label, Driver Version.
+                        DCGM_FI_PROF_GR_ENGINE_ACTIVE,   gauge, Ratio of time the graphics engine is active.
+                        DCGM_FI_PROF_PIPE_TENSOR_ACTIVE, gauge, Ratio of cycles the tensor (HMMA) pipe is active.
+                        DCGM_FI_PROF_DRAM_ACTIVE,        gauge, Ratio of cycles the device memory interface is active.
+                        DCGM_FI_PROF_PCIE_TX_BYTES,      gauge, Rate of data transmitted over the PCIe bus in bytes per second.
+                        DCGM_FI_PROF_PCIE_RX_BYTES,      gauge, Rate of data received over the PCIe bus in bytes per second.
+                        DCGM_EXP_XID_ERRORS_COUNT, counter, Count of XID errors within the last counter window.
+                        DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_COUNT_TOTAL, counter, Total number of NVLink FLIT CRC errors.
+                        DCGM_FI_DEV_NVLINK_CRC_DATA_ERROR_COUNT_TOTAL, counter, Total number of NVLink data CRC errors.
+                        # Added by this Stack: SM activity, ECC volatile totals and NVLink traffic.
+                        DCGM_FI_PROF_SM_ACTIVE,    gauge, The ratio of cycles an SM has at least 1 warp assigned.
+                        DCGM_FI_PROF_SM_OCCUPANCY, gauge, The ratio of number of warps resident on an SM.
+                        DCGM_FI_DEV_ECC_SBE_VOL_TOTAL, counter, Total number of single-bit volatile ECC errors.
+                        DCGM_FI_DEV_ECC_DBE_VOL_TOTAL, counter, Total number of double-bit volatile ECC errors.
+                        DCGM_FI_PROF_NVLINK_RX_BYTES, gauge, Rate of data received over NVLink in bytes per second.
+                        DCGM_FI_PROF_NVLINK_TX_BYTES, gauge, Rate of data transmitted over NVLink in bytes per second.
+                        # Hopper and later report no value for the CRC FLIT and data totals above;
+                        # these are the NVLink error totals they do report (DCGM fields 497-499).
+                        # Names as the pinned exporter knows them: later go-dcgm renames them to
+                        # DCGM_FI_DEV_NVLINK_{CRC_ERROR,RECOVERY,REPLAY}_TOTAL, and dcgm-exporter
+                        # exits on a name it does not know, so check them when bumping the version.
+                        DCGM_FI_DEV_NVLINK_ERROR_DL_CRC,      counter, Total number of NVLink CRC errors.
+                        DCGM_FI_DEV_NVLINK_ERROR_DL_RECOVERY, counter, Total number of NVLink recovery errors.
+                        DCGM_FI_DEV_NVLINK_ERROR_DL_REPLAY,   counter, Total number of NVLink replay errors.
+                    serviceMonitor:
+                      enabled: {{ if eq (toString .Values.tenantMonitoring) "true" }}true{{ else }}false{{ end }}
+                      interval: "15s"
+                  nodeStatusExporter:
+                    enabled: true
+                  nfd:
+                    enabled: true
+                  gfd:
+                    enabled: true
+                  node-feature-discovery:
+                    postDeleteCleanup: false
+            syncPolicy:
+              automated:
+                prune: true
+                selfHeal: true
+              retry:
+                backoff:
+                  duration: 30s
+                  factor: 2
+                  maxDuration: 5m
+                limit: 10
+              syncOptions:
+                - CreateNamespace=true
+                - ServerSideApply=true
+                - SkipDryRunOnMissingResource=true
+    # The GPU Operator Application goes Healthy as soon as its resources exist, long before a
+    # driver is built and a GPU is schedulable. This gate holds until the scheduler advertises
+    # minGPUs, then records the count the Stack publishes as gpucount.
+    #
+    # The name has no hyphen on purpose: a task that declares outputs is referenced as
+    # {{ .Outputs.task.name }}, and the template syntax cannot address a name with "-".
+    - name: gpuready
+      dependsOn:
+        - gpuoperator
+      timeout: 28m0s
+      app:
+        templateRef:
+          name: fleet-observability-gpu-gate
+        parameters:
+          cpuNodeSelector: '{{ .Values.cpuNodeSelector }}'
+          gateName: gpuready
+          waitEnabled: "false"
+          capacityResource: nvidia.com/gpu
+          capacityMin: '{{ .Values.minGPUs }}'
+          capacityNodeSelector: '{{ .Values.gpuNodeSelector }}'
+          contractName: fleet-observability-gpu-contract
+          timeoutSeconds: "1380"
+      outputs:
+        - name: gpucount
+          fromResource:
+            apiVersion: v1
+            kind: ConfigMap
+            namespace: fleet-observability-gate
+            name: fleet-observability-gpu-contract
+            jsonPath: '{.data.observedCount}'
+    # The GPU Operator creates dcgm-exporter and nvidia-dcgm together, with nothing ordering
+    # them. An exporter started against a DCGM host engine that is not serving reports
+    # connectivity failures. This gate only waits for the DaemonSet, after a GPU node exists.
+    - name: dcgmready
+      dependsOn:
+        - gpuready
+      # Above the gate App's 25m Helm timeout so a stuck rollout reports Helm's error.
+      timeout: 28m0s
+      app:
+        templateRef:
+          name: fleet-observability-gpu-gate
+        parameters:
+          cpuNodeSelector: '{{ .Values.cpuNodeSelector }}'
+          gateName: dcgmready
+          waitResource: daemonset/nvidia-dcgm
+          waitNamespace: gpu-operator
+          waitCondition: rollout
+          watchAPIGroup: apps
+          watchResources: daemonsets
+          capacityMin: "0"
+          timeoutSeconds: "780"
+    # gpud-based node agent. Some panels of the bundled GPU dashboard read its series. It
+    # connects to the GPU Operator's standalone DCGM host engine at its fixed Service name.
+    - name: fleetagent
+      dependsOn:
+        - dcgmready
+      timeout: 15m0s
+      argoCDApplication:
+        templateRef:
+          name: fleet-intelligence-agent
+        parameters:
+          destinationNamespace: fleet-intelligence
+          project: '{{ .Values.argoProject }}'
+          version: '{{ .Values.fleetIntelligenceAgentVersion }}'
+          dcgmURL: nvidia-dcgm.gpu-operator.svc:5555
+    # GPU alert rules for the tenant Prometheus and the GPU monitoring dashboard for the tenant
+    # Grafana. After the exporters so the rules evaluate against live series from the start.
+    - name: gpurules
+      dependsOn:
+        - monitoring
+        - dcgmready
+      timeout: 10m0s
+      app:
+        templateRef:
+          name: 'fleet-observability-{{ if eq (toString .Values.tenantMonitoring) "true" }}gpu-rules{{ else }}skip-monitoring{{ end }}'
+        parameters: {}
+    # Weekly active health checks on idle GPU nodes. After dcgmready: dcgmi diag needs working
+    # GPUs and the checks must not race the operator's rollout.
+    - name: healthchecks
+      dependsOn:
+        - dcgmready
+      timeout: 10m0s
+      app:
+        templateRef:
+          name: 'fleet-observability-{{ if eq (toString .Values.healthChecks) "true" }}health-checks{{ else }}skip-monitoring{{ end }}'
+        parameters:
+          healthCheckSchedule: '{{ .Values.healthCheckSchedule }}'
+          diagLevel: '{{ .Values.diagLevel }}'
+          ncclTests: '{{ .Values.ncclTests | toString }}'
+          gpuBurn: '{{ .Values.gpuBurn | toString }}'
+          gpuBurnSeconds: '{{ .Values.gpuBurnSeconds }}'
+          ibWriteBw: '{{ .Values.ibWriteBw | toString }}'
+          nvbandwidth: '{{ .Values.nvbandwidth | toString }}'
+          cordonOnFailure: '{{ .Values.cordonOnFailure | toString }}'
+          ncclMinBusBandwidth: '{{ .Values.ncclMinBusBandwidth }}'
+          jobTimeoutMinutes: "45"
+          burnInGpuBurnSeconds: '{{ .Values.burnInGpuBurnSeconds }}'
+          burnInTimeoutMinutes: '{{ .Values.burnInTimeoutMinutes }}'
