@@ -4,7 +4,7 @@
 # installs (it selects every rule in the cluster). Alerts route through its Alertmanager, to the
 # webhook the Stack's alertWebhookUrl names. The rules are passive health checks:
 # XID errors and GPUs falling off the bus (XID 79), ECC volatile errors, PCIe
-# replays, temperatures, row-remap failure, the exporter itself, failed active health checks,
+# replays, temperatures, row-remap failure, missing required fields, the exporter itself, failed active health checks,
 # and GPU nodes that are NotReady or cordoned. GpuPossiblyStalled is a
 # heuristic (high utilization with an idle tensor pipe) and says so in its description.
 #
@@ -122,6 +122,27 @@ spec:
                 annotations:
                   summary: "dcgm-exporter on {{ $L }} $labels.instance {{ $R }} is down"
                   description: "No GPU metrics from this node for five minutes."
+              - alert: GpuDcgmMetricMissing
+                # GPU temperature provides one series per GPU; DBE covers temperature itself.
+                # Match by exporter instance and GPU so one missing field cannot hide behind another GPU.
+                expr: |-
+                  (
+                    label_replace(DCGM_FI_DEV_GPU_TEMP unless on(instance, gpu) DCGM_FI_DEV_ECC_SBE_VOL_TOTAL, "missing_metric", "DCGM_FI_DEV_ECC_SBE_VOL_TOTAL", "gpu", ".*")
+                    or label_replace(DCGM_FI_DEV_GPU_TEMP unless on(instance, gpu) DCGM_FI_DEV_ECC_DBE_VOL_TOTAL, "missing_metric", "DCGM_FI_DEV_ECC_DBE_VOL_TOTAL", "gpu", ".*")
+                    or label_replace(DCGM_FI_DEV_GPU_TEMP unless on(instance, gpu) DCGM_FI_DEV_PCIE_REPLAY_COUNTER, "missing_metric", "DCGM_FI_DEV_PCIE_REPLAY_COUNTER", "gpu", ".*")
+                    or label_replace(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL unless on(instance, gpu) DCGM_FI_DEV_GPU_TEMP, "missing_metric", "DCGM_FI_DEV_GPU_TEMP", "gpu", ".*")
+                    or label_replace(DCGM_FI_DEV_GPU_TEMP unless on(instance, gpu) DCGM_FI_DEV_MEMORY_TEMP, "missing_metric", "DCGM_FI_DEV_MEMORY_TEMP", "gpu", ".*")
+                    or label_replace(DCGM_FI_DEV_GPU_TEMP unless on(instance, gpu) DCGM_FI_DEV_ROW_REMAP_FAILURE, "missing_metric", "DCGM_FI_DEV_ROW_REMAP_FAILURE", "gpu", ".*")
+                    or label_replace(DCGM_FI_DEV_GPU_TEMP unless on(instance, gpu) DCGM_FI_DEV_GPU_UTIL, "missing_metric", "DCGM_FI_DEV_GPU_UTIL", "gpu", ".*")
+                    or label_replace(DCGM_FI_DEV_GPU_TEMP unless on(instance, gpu) DCGM_FI_PROF_PIPE_TENSOR_ACTIVE, "missing_metric", "DCGM_FI_PROF_PIPE_TENSOR_ACTIVE", "gpu", ".*")
+                    or label_replace(DCGM_FI_DEV_GPU_TEMP unless on(instance, gpu) DCGM_FI_PROF_SM_ACTIVE, "missing_metric", "DCGM_FI_PROF_SM_ACTIVE", "gpu", ".*")
+                  ) and on(instance) (up{job=~".*dcgm-exporter.*"} == 1)
+                for: 10m
+                labels:
+                  severity: warning
+                annotations:
+                  summary: "DCGM {{ $L }} $labels.missing_metric {{ $R }} missing on GPU {{ $L }} $labels.gpu {{ $R }} of {{ $L }} $labels.Hostname {{ $R }}"
+                  description: "Exporter is up, but a required DCGM field has been absent for ten minutes. Check the exporter and DCGM field watches."
               - alert: GpuHealthCheckFailed
                 expr: max by (job_name) (kube_job_status_failed{job_name=~"gpu-healthcheck-.*"}) > 0
                 for: 0m

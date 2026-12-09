@@ -598,6 +598,10 @@ if sys.argv[2] == "fleet-observability-gpu-rules":
         for k, v in (r.get("annotations") or {}).items():
             if "{{ $" in v and "}}" not in v:
                 print(f"FAIL rule {r['alert']}: unbalanced template in annotation {k}", file=sys.stderr); sys.exit(1)
+    missing = [r for r in rules[0]["spec"]["groups"][0]["rules"] if r.get("alert") == "GpuDcgmMetricMissing"]
+    required = ("DCGM_FI_DEV_ECC_SBE_VOL_TOTAL", "DCGM_FI_DEV_ECC_DBE_VOL_TOTAL", "DCGM_FI_DEV_PCIE_REPLAY_COUNTER", "DCGM_FI_DEV_GPU_TEMP", "DCGM_FI_DEV_MEMORY_TEMP", "DCGM_FI_DEV_ROW_REMAP_FAILURE", "DCGM_FI_DEV_GPU_UTIL", "DCGM_FI_PROF_PIPE_TENSOR_ACTIVE", "DCGM_FI_PROF_SM_ACTIVE")
+    if len(missing) != 1 or missing[0].get("for") != "10m" or not all(f'"missing_metric", "{field}"' in missing[0]["expr"] for field in required) or "unless on(instance, gpu)" not in missing[0]["expr"] or 'and on(instance) (up{job=~".*dcgm-exporter.*"} == 1)' not in missing[0]["expr"]:
+        print(f"FAIL App {sys.argv[2]}: missing per-GPU field alert must cover required signals, require an up exporter and wait ten minutes", file=sys.stderr); sys.exit(1)
     for key, body in dashboards[0]["data"].items():
         _json.loads(body)
     # gpu:tflops is the series the ClusterMAX audit reads. It must be the expression the dashboard
@@ -780,7 +784,10 @@ for on in (False, True):
     if not on and "nvidia.conf" in data:
         failed.append("driver config off: must not carry nvidia.conf")
     rendered = render(f"operator-{switch}", operator_values, {"profilingForAllUsers": switch, "driverPreinstalled": "false", "tenantMonitoring": "true"})
-    name = ((rendered[0] if rendered else {}).get("driver") or {}).get("kernelModuleConfig", {}).get("name")
+    operator_driver = (rendered[0] if rendered else {}).get("driver") or {}
+    if operator_driver.get("version") != "595.91.07":
+        failed.append(f"GPU Operator must pin driver 595.91.07, found {operator_driver.get('version')!r}")
+    name = operator_driver.get("kernelModuleConfig", {}).get("name")
     expected = cm.get("metadata", {}).get("name") if on else ""
     if name != expected:
         failed.append(f"GPU Operator values with profilingForAllUsers={switch}: kernelModuleConfig.name is {name!r}, expected {expected!r}")

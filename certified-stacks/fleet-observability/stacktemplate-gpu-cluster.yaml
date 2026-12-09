@@ -332,6 +332,7 @@ spec:
                     defaultRuntime: "containerd"
                   driver:
                     enabled: {{ if eq (toString .Values.driverPreinstalled) "true" }}false{{ else }}true{{ end }}
+                    version: "595.91.07"
                     # Kernel module parameters from the driverconfig task's ConfigMap, only with
                     # profilingForAllUsers on.
                     kernelModuleConfig:
