@@ -1,0 +1,112 @@
+apiVersion: management.loft.sh/v1
+kind: StackTemplate
+metadata:
+  name: cnpg-postgres
+  annotations:
+    vcluster.com/certified: "true"
+spec:
+  displayName: PostgreSQL (CloudNativePG)
+  description: Installs the CloudNativePG operator and a single-instance PostgreSQL database in the tenant's cluster, waits until it accepts connections, and publishes the connection details as sensitive outputs.
+  parameters:
+    - variable: databaseName
+      label: Database name
+      type: string
+      defaultValue: app
+      required: true
+      validation: ^[a-z_][a-z0-9_]{0,62}$
+      description: Name of the database to create. Lowercase letters, digits and underscores.
+    - variable: databaseOwner
+      label: Database owner
+      type: string
+      defaultValue: app
+      required: true
+      validation: ^[a-z_][a-z0-9_]{0,62}$
+      description: Role that owns the database. Its password is generated and published as an output.
+    - variable: storageSize
+      label: Storage size
+      type: string
+      defaultValue: 1Gi
+      required: true
+      validation: ^[1-9][0-9]*(Mi|Gi|Ti)$
+      description: Size of the database volume, for example 1Gi.
+    - variable: postgresVersion
+      label: PostgreSQL major version
+      type: string
+      defaultValue: "17"
+      required: true
+      options: ["16", "17", "18"]
+      description: Major version of the CloudNativePG PostgreSQL image.
+    - variable: storageClass
+      label: StorageClass
+      type: string
+      description: Leave empty to use the cluster's default StorageClass.
+  tasks:
+    # Inline, not a templateRef App, so the Helm release name can be fixed. The chart keeps its
+    # CRDs on uninstall (helm.sh/resource-policy: keep). A fixed release name lets a later install
+    # into the same tenant's cluster, under any StackInstance name, adopt them. One stack per
+    # tenant's cluster: a second one conflicts on this release.
+    - name: operator
+      timeout: 15m
+      app:
+        template:
+          metadata:
+            labels:
+              app.kubernetes.io/part-of: cnpg-postgres-stack
+          spec:
+            displayName: CloudNativePG - Operator
+            description: Installs the CloudNativePG operator and its CRDs.
+            releaseName: cnpg-operator
+            defaultNamespace: cnpg-system
+            # Helm --wait: the operator Deployment, and with it the admission webhook the
+            # database task needs, is ready. Keep under the 30m cap and below the task timeout.
+            wait: true
+            timeout: 10m
+            config:
+              chart:
+                name: cloudnative-pg
+                repoURL: https://cloudnative-pg.github.io/charts
+                version: 0.29.2
+              values: |-
+                crds:
+                  create: true
+    - name: database
+      dependsOn: [operator]
+      timeout: 10m
+      app:
+        templateRef:
+          name: cnpg-postgres-database
+        parameters:
+          databaseName: "{{ .Values.databaseName }}"
+          databaseOwner: "{{ .Values.databaseOwner }}"
+          storageSize: "{{ .Values.storageSize }}"
+          postgresVersion: "{{ .Values.postgresVersion }}"
+          storageClass: "{{ .Values.storageClass }}"
+    - name: ready
+      dependsOn: [database]
+      timeout: 20m
+      app:
+        templateRef:
+          name: cnpg-postgres-ready
+        parameters:
+          databaseName: "{{ .Values.databaseName }}"
+          postgresVersion: "{{ .Values.postgresVersion }}"
+      outputs:
+        - name: uri
+          fromSecret:
+            namespace: postgres
+            name: postgres-app
+            key: uri
+        - name: password
+          fromSecret:
+            namespace: postgres
+            name: postgres-app
+            key: password
+  publishedOutputs:
+    - name: uri
+      fromTask:
+        task: ready
+        output: uri
+    - name: password
+      fromTask:
+        task: ready
+        output: password

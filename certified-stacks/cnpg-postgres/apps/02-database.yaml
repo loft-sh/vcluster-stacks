@@ -1,0 +1,69 @@
+# A single-instance PostgreSQL Cluster managed by CloudNativePG.
+#
+# The Cluster is named `postgres` in namespace `postgres`, so CNPG creates the Service
+# `postgres-rw` and the Secret `postgres-app` (username, password, host, port, dbname, uri).
+# The stack's outputs read that Secret by name, which is why both names are fixed.
+#
+# Stack-driven AppInstances do not apply App parameter defaults: every value is guarded with
+# `default`. Helm does not wait on custom resources; the `ready` task is the readiness gate.
+apiVersion: management.loft.sh/v1
+kind: App
+metadata:
+  name: cnpg-postgres-database
+  labels:
+    app.kubernetes.io/part-of: cnpg-postgres-stack
+spec:
+  displayName: CloudNativePG - Database
+  description: Creates a single-instance PostgreSQL Cluster with one database and its owner.
+  defaultNamespace: postgres
+  wait: true
+  timeout: 5m
+  config:
+    manifests: |-
+      apiVersion: postgresql.cnpg.io/v1
+      kind: Cluster
+      metadata:
+        name: postgres
+        labels:
+          app.kubernetes.io/part-of: cnpg-postgres-stack
+      spec:
+        instances: 1
+        imageName: {{ printf "ghcr.io/cloudnative-pg/postgresql:%s" (.Values.postgresVersion | default "17") | quote }}
+        bootstrap:
+          initdb:
+            database: {{ .Values.databaseName | default "app" | quote }}
+            owner: {{ .Values.databaseOwner | default "app" | quote }}
+        storage:
+          size: {{ .Values.storageSize | default "1Gi" | quote }}
+          {{- with .Values.storageClass }}
+          storageClass: {{ . | quote }}
+          {{- end }}
+  parameters:
+    - variable: databaseName
+      label: Database name
+      type: string
+      defaultValue: app
+      required: true
+      validation: ^[a-z_][a-z0-9_]{0,62}$
+    - variable: databaseOwner
+      label: Database owner
+      type: string
+      defaultValue: app
+      required: true
+      validation: ^[a-z_][a-z0-9_]{0,62}$
+    - variable: storageSize
+      label: Storage size
+      type: string
+      defaultValue: 1Gi
+      required: true
+      validation: ^[1-9][0-9]*(Mi|Gi|Ti)$
+    - variable: postgresVersion
+      label: PostgreSQL major version
+      type: string
+      defaultValue: "17"
+      required: true
+      options: ["16", "17", "18"]
+    - variable: storageClass
+      label: StorageClass
+      type: string
+      description: Leave empty to use the cluster's default StorageClass.

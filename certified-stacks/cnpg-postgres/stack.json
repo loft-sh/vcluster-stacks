@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "name": "cnpg-postgres",
+  "displayName": "PostgreSQL (CloudNativePG)",
+  "description": "Gives each tenant's cluster a single-instance PostgreSQL database through the CloudNativePG operator, with the connection details as sensitive stack outputs.",
+  "author": "vCluster Labs",
+  "readme": "README.md",
+  "platformVersion": ">=5.1.0",
+  "members": [
+    "stacktemplate.yaml",
+    "virtualclustertemplate.yaml",
+    "apps/*.yaml"
+  ]
+}

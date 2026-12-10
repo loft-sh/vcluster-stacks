@@ -22,6 +22,7 @@ on:
       - 'certified-stacks/nvidia-nvke-mgmt/**'
       - 'certified-stacks/nvsentinel/**'
       - 'certified-stacks/fleet-observability/**'
+      - 'certified-stacks/cnpg-postgres/**'
       - 'community-stacks/openclaw/**'
       - 'community-stacks/metered-inference/**'
       - 'community-stacks/nvidia-gpu-operator/**'
@@ -41,6 +42,7 @@ on:
       - 'certified-stacks/nvidia-nvke-mgmt/**'
       - 'certified-stacks/nvsentinel/**'
       - 'certified-stacks/fleet-observability/**'
+      - 'certified-stacks/cnpg-postgres/**'
       - 'community-stacks/openclaw/**'
       - 'community-stacks/metered-inference/**'
       - 'community-stacks/nvidia-gpu-operator/**'
@@ -123,6 +125,8 @@ jobs:
         run: ./certified-stacks/nvsentinel/test-certified-manifests.sh
       - name: Check Fleet Observability manifests
         run: ./certified-stacks/fleet-observability/test-certified-manifests.sh
+      - name: Check PostgreSQL (CloudNativePG) manifests
+        run: ./certified-stacks/cnpg-postgres/test-certified-manifests.sh
       - name: Check OpenClaw manifests
         run: ./community-stacks/openclaw/test-manifests.sh
       - name: Check metered inference manifests
@@ -187,6 +191,7 @@ jobs:
             certified-stacks/saturn
             certified-stacks/nvidia-nvke-mgmt
             certified-stacks/nvsentinel
+            certified-stacks/cnpg-postgres
             community-stacks/openclaw
             community-stacks/metered-inference
             community-stacks/nvidia-gpu-operator

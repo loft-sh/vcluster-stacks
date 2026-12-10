@@ -1,0 +1,28 @@
+# Installs PostgreSQL into an existing tenant cluster. Apply it in the project namespace that owns
+# the tenant cluster, for example `kubectl apply -n p-default -f example/stackinstance.yaml`.
+#
+# spec.owner is required and, like spec.destination, immutable: to move the Stack, delete and
+# recreate it. In a project owned by a Tenant (vCluster Platform 5.0 and later), set spec.owner
+# to a user or team that belongs to that Tenant.
+apiVersion: management.loft.sh/v1
+kind: StackInstance
+metadata:
+  name: cnpg-postgres
+  labels:
+    app.kubernetes.io/part-of: cnpg-postgres-stack
+spec:
+  displayName: PostgreSQL
+  owner:
+    user: admin
+  destination:
+    virtualCluster:
+      name: my-tenant-cluster
+  templateRef:
+    name: cnpg-postgres
+  prunePolicy: Prune
+  parameters:
+    databaseName: app
+    databaseOwner: app
+    storageSize: 1Gi
+    postgresVersion: "17"
+    storageClass: ""

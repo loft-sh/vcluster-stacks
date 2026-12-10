@@ -1,0 +1,102 @@
+# Readiness gate: a Job that waits until PostgreSQL accepts connections and a login with the
+# generated credentials runs `select 1`.
+#
+# `wait: true` makes Platform run Helm with `--wait --wait-for-jobs`, so the task stays
+# Progressing until the Job completes and fails when it fails. Until CNPG creates the
+# `postgres-app` Secret the pod cannot start; the kubelet retries, and the deadline bounds it.
+# The Job uses the same PostgreSQL image as the database, which ships pg_isready and psql.
+#
+# The Job is a Helm post-install and post-upgrade hook, so a parameter update reruns the gate
+# instead of failing to patch an immutable Job template. Helm never uninstalls hooks, so a
+# successful Job deletes itself (`hook-succeeded`); a failed one stays for debugging until the
+# next attempt replaces it.
+#
+# Keep `activeDeadlineSeconds` and `timeout` below the Platform per-deploy cap of 30m, and the
+# task timeout above `timeout`.
+apiVersion: management.loft.sh/v1
+kind: App
+metadata:
+  name: cnpg-postgres-ready
+  labels:
+    app.kubernetes.io/part-of: cnpg-postgres-stack
+spec:
+  displayName: CloudNativePG - Readiness Gate
+  description: Waits until PostgreSQL accepts connections and the generated credentials log in.
+  # Stack outputs can be read only from a namespace a task deploys into.
+  defaultNamespace: postgres
+  wait: true
+  timeout: 15m
+  config:
+    manifests: |-
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: cnpg-postgres-ready
+        labels:
+          app.kubernetes.io/part-of: cnpg-postgres-stack
+        annotations:
+          helm.sh/hook: post-install,post-upgrade
+          helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+      spec:
+        backoffLimit: 0
+        activeDeadlineSeconds: 840
+        template:
+          metadata:
+            labels:
+              app.kubernetes.io/part-of: cnpg-postgres-stack
+          spec:
+            restartPolicy: Never
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 26
+              seccompProfile:
+                type: RuntimeDefault
+            containers:
+              - name: ready
+                image: {{ printf "ghcr.io/cloudnative-pg/postgresql:%s" (.Values.postgresVersion | default "17") | quote }}
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop: ["ALL"]
+                env:
+                  - name: PGHOST
+                    value: postgres-rw.postgres.svc
+                  - name: PGPORT
+                    value: "5432"
+                  - name: PGDATABASE
+                    value: {{ .Values.databaseName | default "app" | quote }}
+                  - name: PGUSER
+                    valueFrom:
+                      secretKeyRef:
+                        name: postgres-app
+                        key: username
+                  - name: PGPASSWORD
+                    valueFrom:
+                      secretKeyRef:
+                        name: postgres-app
+                        key: password
+                command:
+                  - /bin/sh
+                  - -c
+                  - |
+                    set -u
+                    until pg_isready -q; do
+                      echo "$(date -u '+%H:%M:%S') waiting for $PGHOST:$PGPORT to accept connections"
+                      sleep 5
+                    done
+                    until psql -tAc 'select 1' >/dev/null; do
+                      echo "$(date -u '+%H:%M:%S') waiting for a login to $PGDATABASE"
+                      sleep 5
+                    done
+                    echo "PostgreSQL accepts connections to $PGDATABASE"
+  parameters:
+    - variable: databaseName
+      label: Database name
+      type: string
+      defaultValue: app
+      required: true
+    - variable: postgresVersion
+      label: PostgreSQL major version
+      type: string
+      defaultValue: "17"
+      required: true
