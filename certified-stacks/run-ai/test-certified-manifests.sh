@@ -49,6 +49,8 @@ require "$central_reg" '^  annotations:$'
 require "$central_reg" '^    vcluster\.com/certified: "true"$'
 require "$dedicated" 'variable: ingressProvider'
 require "$root/dedicated-control-plane/apps/02-ingress-nginx.yaml" '{{ if eq .Values.ingressProvider "aws" }}'
+# HTTP/2 stays off on the bundled controller, so a chart bump or values rewrite must not drop it.
+require "$root/dedicated-control-plane/apps/02-ingress-nginx.yaml" '^          use-http2: "false"$'
 
 # Closed string choices render as UI options, not hand-maintained regex alternation. Keep defaults
 # and valid values coupled, then reject future simple enum validations anywhere in generated manifests.
