@@ -29,7 +29,7 @@ defaults:
 jobs:
   release:
     name: Build and attach release files
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: write
