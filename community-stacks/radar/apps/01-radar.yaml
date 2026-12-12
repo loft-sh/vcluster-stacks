@@ -134,7 +134,7 @@ spec:
       repoURL: oci://ghcr.io/skyhook-io/charts
       # The Platform does not template the chart version, so it cannot be a parameter.
       # renovate: datasource=docker depName=ghcr.io/skyhook-io/charts/radar
-      version: 1.22.1
+      version: 1.23.1
     values: |-
       {{- /* The pasted settings, plus the cluster name when they connect Radar to Radar Cloud
              and do not name the cluster, plus the fixed resource name, so the Service is
