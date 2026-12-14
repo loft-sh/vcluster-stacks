@@ -12,7 +12,7 @@
 # bump, then update the tag below, which the checks compare with the `version` default. The image is
 # published by the same release pipeline, so one version pins both.
 #
-# manifests copied from: v1.32.0
+# manifests copied from: v1.33.0
 #
 # One deliberate difference from upstream, to keep on a re-sync: upstream grants the controller its
 # pod permissions cluster-wide. It only reads and deletes pods in slinkyNamespace, so here they are
@@ -400,7 +400,7 @@ spec:
       type: string
       required: true
       # renovate: datasource=github-releases depName=NVIDIA/NVSentinel
-      defaultValue: v1.32.0
+      defaultValue: v1.33.0
     - variable: slinkyNamespace
       label: Slinky Namespace
       description: Namespace of the Slurm worker pods, slurm in a default Slinky install. On a drained node the
