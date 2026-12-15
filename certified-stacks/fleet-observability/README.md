@@ -81,7 +81,11 @@ The Argo CD tasks reference ArgoCDApplicationTemplates that Platform bundles: `f
 | `fleetObservabilityDashboardUid` | `vcluster-fleet-observability` | Dashboard the Platform Fleet Observability page embeds. |
 | `argoProject` | `default` | Argo CD project for every task. |
 
-Published outputs: `connector`, `gatewayservice` (in-cluster name), `grafanaurl`.
+Published outputs: `connector`, `gatewayservice` (in-cluster name), `grafanaurl`. Platform serves them from the StackInstance's `outputs` subresource, not from `.status`:
+
+```bash
+kubectl get --raw /apis/management.loft.sh/v1/namespaces/p-default/stackinstances/fleet-observability/outputs
+```
 
 ### fleet-observability-cluster and fleet-observability-gpu-cluster
 
@@ -147,8 +151,17 @@ Platform installs these resources from the repo-backed catalog. Use them from **
    kubectl -n vcluster-platform get secret -l platform.vcluster.com/fleet-observability-connector=true
    ```
 
-2. Create a StackInstance from `fleet-observability-host` against `loft-cluster` in project `default`, setting `platformHost`. See `example/stackinstance-host.yaml`.
-3. Wait for the StackInstance to report Healthy. Platform deploys the gateway from the connector Secret as soon as the `connector` task finishes:
+2. Enable Argo CD on the control plane cluster by setting the Argo CD connector on its `Cluster` object:
+
+   ```bash
+   kubectl patch clusters.management.loft.sh loft-cluster --type merge \
+     -p '{"spec":{"argoCD":{"enabled":true,"connector":"<your Argo CD connector>"}}}'
+   ```
+
+   Without it, the host StackInstance stays `Pending` and its `backend` task reports `Blocked` with `cluster loft-cluster does not have spec.argoCD.connector set`. The StackInstance continues on its own once the connector is set.
+
+3. Create a StackInstance from `fleet-observability-host` against `loft-cluster` in project `default`, setting `platformHost`. See `example/stackinstance-host.yaml`.
+4. Wait for the StackInstance to report Healthy. Platform deploys the gateway from the connector Secret as soon as the `connector` task finishes:
 
    ```bash
    kubectl get stackinstance fleet-observability -n p-default \
@@ -156,7 +169,7 @@ Platform installs these resources from the repo-backed catalog. Use them from **
    kubectl -n vcluster-platform get deploy,svc -l app.kubernetes.io/instance=fleet-observability
    ```
 
-4. With `serviceType: LoadBalancer`, wait for the gateway Service to get an address. Credential delivery to private-node clusters fails until it does.
+5. With `serviceType: LoadBalancer`, wait for the gateway Service to get an address. Credential delivery to private-node clusters fails until it does.
 
 ### Create a cluster that reports
 
@@ -181,7 +194,13 @@ deploy:
 
 Shared-node clusters with a `ClusterIP` connector also need the DNS mapping from `virtualclustertemplate.yaml` (`controlPlane.coredns` embedded and `networking.resolveDNS` for the gateway Service). Label the template's `instanceTemplate` with `loft.sh/stacks-sync: "true"` so template syncs carry changes to the entry.
 
-With no template of your own, create the cluster from the bundled `fleet-observability-tenant` template, setting `argoConnector` and `gpu`. Either way Platform generates a StackInstance named after the cluster that installs the matching Stack. With the GPU Stack, the Stack installs the GPU Operator itself and waits for a GPU to become schedulable before adding the Fleet Intelligence Agent (observed: Healthy about two minutes after a node with two GPUs joined a private-nodes cluster).
+With no template of your own, create the cluster from the bundled `fleet-observability-tenant` template, setting `argoConnector` and `gpu`. Either way Platform generates a StackInstance that installs the matching Stack. Its name combines the cluster name, the `deploy.stacks` entry name and a generated suffix, for example `my-cluster-observability-f84ce1`, so find it by label:
+
+```bash
+kubectl get stackinstances -n p-<project> -l loft.sh/vcluster-instance-name=<cluster>
+```
+
+With the GPU Stack, the Stack installs the GPU Operator itself and waits for a GPU to become schedulable before adding the Fleet Intelligence Agent (observed: Healthy about two minutes after a node with two GPUs joined a private-nodes cluster).
 
 For a fleet, make the template that carries the blocks the project's default (`allowedTemplates[].isDefault`). Provisioning scripts for private nodes must join the node and nothing more: the Stack owns the GPU Operator, and a script that installs it as well fails on a CRD conflict.
 
