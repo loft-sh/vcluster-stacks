@@ -142,6 +142,40 @@ The Stack publishes that address as `ingressAddress`. Create DNS records after i
 You can also use a pre-provisioned static IP. Use `domain` with `tlsMode: user-provided` for a
 publicly trusted certificate. See [TLS](#tls).
 
+### Next to the Fleet Observability GPU Stack
+
+Fleet owns GPU Operator in `gpu-operator` and kube-prometheus-stack in `monitoring`. Set one
+parameter on the dedicated Run:ai Stack:
+
+```yaml
+parameters:
+  gpuProvider: existing
+```
+
+The GPU step installs no chart; it waits for `clusterpolicy/cluster-policy` to report `ready` and
+`service/nvidia-dcgm-exporter` to exist. The Prometheus step installs no chart; it waits for
+`deployment/kube-prometheus-stack-operator`. Both fail with a fix when their dependency is missing.
+The namespace step leaves Fleet's existing `gpu-operator` Namespace untouched. No manual namespace
+or install-order adjustment is needed once Fleet owns these resources. Remove Run:ai before Fleet;
+otherwise Run:ai loses both operators.
+
+A chart App cannot be conditional, and StackTemplate templateRefs render without cluster `lookup`.
+Select `gpuProvider: existing` explicitly; it also selects the Prometheus wait App, even if
+`installPrometheusOperator` remains true. `standard` cannot auto-detect Fleet. Without Fleet, use
+defaults. Set `installPrometheusOperator: "false"` separately only if another Stack owns Prometheus
+but not GPU Operator.
+
+Both Stacks pin the chart's resource names. If both install the chart, Helm refuses the second install with
+an error of this form on the `prometheus` step (or on the other Stack's monitoring task, when this Stack came
+first):
+
+```
+Unable to continue with install: ClusterRole "kube-prometheus-stack-operator" in namespace "" exists and cannot be imported into the current release: invalid ownership metadata; annotation validation error: key "meta.helm.sh/release-name" must equal "<this release>": current value is "<the other release>"
+```
+
+This Stack pins chart 87.17.0 for its own operator; running against Fleet's 92.17.0 operator and CRDs
+is not tested.
+
 ## Install with NVIDIA GPU Operator
 
 1. Set `runaiRegistryCredentials` and `storageClass` in `example/stackinstance-from-template.yaml`.
@@ -194,6 +228,8 @@ The cluster chart requires release name `runai-cluster`.
 The Stack derives these release names from StackInstance and step names.
 
 ## Remove Stack
+
+When paired with the Fleet GPU Stack, remove this Run:ai Stack first. Removing Fleet first takes away the GPU and Prometheus operators Run:ai uses.
 
 Delete StackInstance first.
 

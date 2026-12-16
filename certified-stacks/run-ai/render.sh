@@ -58,6 +58,7 @@ for variant in "${variants[@]}"; do
   target="$stage/$variant"
   mkdir -p "$target/apps" "$target/tests"
   cp "$source_root/common/apps/"*.yaml "$target/apps/"
+  [[ "$variant" != central-control-plane ]] || rm "$target/apps/06-gpu-operator-existing.yaml"
   cp "$source_root/common/tests/"* "$target/tests/"
   cp -R "$source_root/$variant/." "$target/"
   apply_variant_markers "${variant%%-*}" "$target"

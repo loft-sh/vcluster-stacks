@@ -112,6 +112,16 @@ spec:
       required: true
       defaultValue: vcluster-fleet-observability
       section: Grafana
+    - variable: allowRemovalWithEnrolledClusters
+      label: Allow Removal With Enrolled Clusters
+      description: >-
+        Off (the default) refuses to delete this Stack while a cluster still enables
+        integrations.observability with its connector; the connector task's removal check names
+        those clusters. Turn it on before deleting the Stack to remove it anyway: the clusters
+        stop reporting, and the metrics already stored stay on the backend volume.
+      type: boolean
+      defaultValue: "false"
+      section: Removal
   # Values later automation reads from the StackInstance outputs subresource.
   publishedOutputs:
     - name: connector
@@ -141,7 +151,8 @@ spec:
           metricsBackendTLSSecret: '{{ .Values.metricsBackendTLSSecret }}'
     # The connector Secret. Platform reconciles the write gateway, the query proxy, the serving
     # certificate and the Grafana datasources from it. A pre-install hook refuses when another
-    # Secret is already the fleet default. The name has no hyphen because it declares outputs.
+    # Secret is already the fleet default, and a pre-delete hook refuses removal while clusters
+    # still report to this connector. The name has no hyphen because it declares outputs.
     - name: connector
       dependsOn:
         - backend
@@ -158,6 +169,7 @@ spec:
           metricsBackendCertSecretName: '{{ .Values.metricsBackendTLSSecret | default "metrics-backend-mtls" }}'
           grafanaCertSecretName: '{{ .Values.grafanaCertSecret | default "grafana-server-tls" }}'
           fleetObservabilityDashboardUid: '{{ .Values.fleetObservabilityDashboardUid }}'
+          allowRemovalWithEnrolledClusters: '{{ .Values.allowRemovalWithEnrolledClusters | toString }}'
       outputs:
         - name: connector
           fromResource:

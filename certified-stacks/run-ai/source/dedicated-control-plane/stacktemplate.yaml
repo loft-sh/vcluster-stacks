@@ -64,7 +64,8 @@ spec:
     # `gke` uses the Google driver, containerd configuration, and device plugin.
     # Do not use `standard` on a default GKE GPU pool. The `gpu` task will time out.
     # Use `standard` on a GKE Ubuntu pool with `gpu-driver-version=disabled`.
-    # See `apps/06-gpu-operator-skip.yaml`.
+    # `existing` waits for the Fleet Observability GPU Stack's operator.
+    # See `apps/06-gpu-operator-skip.yaml` and `apps/06-gpu-operator-existing.yaml`.
     - variable: gpuProvider
       label: "GPU provider"
       type: string
@@ -73,10 +74,15 @@ spec:
       options:
         - standard
         - gke
+        - existing
     # Set `gpuDriverEnabled: true` for nodes without NVIDIA drivers.
     - { variable: gpuDriverEnabled, type: boolean, defaultValue: "false", label: "Install GPU driver" }
     - { variable: gpuDevicePluginEnabled, type: boolean, defaultValue: "true", label: "Install GPU device plugin" }
     - { variable: gpuDriverInstallDir, type: string, defaultValue: /run/nvidia/driver, label: "GPU driver install directory" }
+    # `gpuProvider: existing` also uses the Fleet Stack's kube-prometheus-stack in `monitoring`.
+    # Set false separately only when another Stack owns Prometheus but not the GPU Operator.
+    # See `apps/05-prometheus-operator-skip.yaml`.
+    - { variable: installPrometheusOperator, type: boolean, defaultValue: "true", label: "Install Prometheus operator", description: "Ignored when GPU provider is existing; the Fleet Stack supplies Prometheus operator." }
 
   tasks:
 
@@ -142,7 +148,10 @@ spec:
     - name: prometheus
       timeout: 15m
       app:
-        templateRef: { name: runai-step-05-prometheus-operator }
+        # A StackTemplate task cannot be conditionally skipped.
+        # `gpuProvider: existing` or an explicit `installPrometheusOperator: false` selects the
+        # wait App; neither installs another chart. See `apps/05-prometheus-operator-skip.yaml`.
+        templateRef: { name: "runai-step-05-prometheus-operator{{ if or (eq .Values.gpuProvider \"existing\") (eq (toString .Values.installPrometheusOperator) \"false\") }}-skip{{ end }}" }
 
     # Use GPU nodes for this step.
     # Configure `nvidia` RuntimeClass and GPU node labels before you apply this stack.
@@ -155,9 +164,8 @@ spec:
       timeout: 25m
       app:
         # A StackTemplate task cannot be conditionally skipped.
-        # `gpuProvider: gke` selects the `-skip` App. That App does not install GPU Operator.
-        # See `apps/06-gpu-operator-skip.yaml`.
-        templateRef: { name: "runai-step-06-gpu-operator{{ if eq .Values.gpuProvider \"gke\" }}-skip{{ end }}" }
+        # `gke` skips GPU Operator; `existing` waits for the Fleet Stack's operator.
+        templateRef: { name: "runai-step-06-gpu-operator{{ if eq .Values.gpuProvider \"gke\" }}-skip{{ else if eq .Values.gpuProvider \"existing\" }}-existing{{ end }}" }
         parameters:
           driverEnabled: "{{ .Values.gpuDriverEnabled }}"
           devicePluginEnabled: "{{ .Values.gpuDevicePluginEnabled }}"
