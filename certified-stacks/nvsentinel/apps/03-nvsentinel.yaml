@@ -49,6 +49,12 @@ spec:
       required: true
       # renovate: datasource=github-releases depName=NVIDIA/NVSentinel
       defaultValue: v1.33.0
+    - variable: repoURL
+      label: Chart Repository URL
+      description: Helm chart repository URL for the nvsentinel chart. Change it to use a mirror or private registry.
+      type: string
+      required: true
+      defaultValue: oci://ghcr.io/nvidia/nvsentinel
     - variable: project
       label: Argo CD Project
       type: string
@@ -181,7 +187,7 @@ spec:
       project: '{{ .Values.project }}'
       source:
         chart: nvsentinel
-        repoURL: oci://ghcr.io/nvidia/nvsentinel
+        repoURL: '{{ .Values.repoURL }}'
         targetRevision: '{{ .Values.version }}'
         helm:
           releaseName: nvsentinel
