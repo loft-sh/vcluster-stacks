@@ -1,0 +1,26 @@
+# Installs the Stealthium agent into a connected cluster: the cluster that owns the GPU nodes
+# when tenant clusters share them. One install covers every tenant on those nodes. Apply it in a
+# project whose allowed clusters include the destination.
+#
+# Replace the three REPLACE_ME values. Do not commit a filled copy.
+apiVersion: management.loft.sh/v1
+kind: StackInstance
+metadata:
+  name: stealthium-agent
+  labels:
+    app.kubernetes.io/part-of: stealthium-agent-stack
+spec:
+  displayName: Stealthium GPU security agent
+  owner:
+    user: admin
+  destination:
+    cluster:
+      name: my-connected-cluster
+  templateRef:
+    name: stealthium-agent
+  parameters:
+    registryUsername: REPLACE_ME
+    registryPassword: REPLACE_ME
+    apiKey: REPLACE_ME
+    nodeSelector: ""
+  prunePolicy: Prune

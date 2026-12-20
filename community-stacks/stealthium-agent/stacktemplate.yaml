@@ -1,0 +1,70 @@
+# The Stealthium agent as a vCluster Platform Stack: one task that creates the credentials the
+# chart reads, then one task that installs the chart and waits for the DaemonSet.
+#
+# Apply apps/ together with this template. A templateRef is resolved when the task runs, so a
+# missing App shows as TemplateNotFound on the task.
+#
+# Each task passes every parameter its App declares: a task that omits one gets an empty value,
+# not the App's default. Durations are written with seconds (12m0s), the form the API server
+# stores.
+apiVersion: management.loft.sh/v1
+kind: StackTemplate
+metadata:
+  name: stealthium-agent
+  labels:
+    app.kubernetes.io/part-of: stealthium-agent-stack
+spec:
+  displayName: Stealthium GPU security agent
+  description: >-
+    Installs the Stealthium GPU security and observability agent once per node. It instruments
+    the NVIDIA driver and the CUDA runtime below the container boundary, so one agent on a GPU
+    node observes every tenant scheduled on it. A node that joins later is covered on its own.
+  parameters:
+    - variable: registryUsername
+      label: Registry username
+      description: The robot account Stealthium issued for registry.backend.stealthium.io. It pulls both the chart and the image.
+      section: Credentials
+      type: string
+      required: true
+    - variable: registryPassword
+      label: Registry password
+      description: The robot account's token.
+      section: Credentials
+      type: password
+      required: true
+    - variable: apiKey
+      label: Stealthium API key
+      description: The workspace API key from the Stealthium console. It decides which Stealthium workspace the agent reports to.
+      section: Credentials
+      type: password
+      required: true
+    - variable: nodeSelector
+      label: Node selector
+      description: Optional. Comma-separated key=value node labels, for example the label your GPU NodeProfile stamps. Empty installs the agent on every node of the destination.
+      type: string
+    - variable: agentValues
+      label: Agent chart values
+      description: Optional. Stealthium agent Helm chart values as YAML. Each top-level key you set replaces the Stack's default for that key.
+      type: multiline
+  tasks:
+    - name: secrets
+      timeout: 6m0s
+      app:
+        templateRef:
+          name: stealthium-agent-secrets
+        parameters:
+          registryUsername: "{{ .Values.registryUsername }}"
+          registryPassword: "{{ .Values.registryPassword }}"
+          apiKey: "{{ .Values.apiKey }}"
+    - name: agent
+      dependsOn:
+        - secrets
+      timeout: 12m0s
+      app:
+        templateRef:
+          name: stealthium-agent-daemonset
+        parameters:
+          registryUsername: "{{ .Values.registryUsername }}"
+          registryPassword: "{{ .Values.registryPassword }}"
+          nodeSelector: "{{ .Values.nodeSelector }}"
+          agentValues: "{{ .Values.agentValues }}"
