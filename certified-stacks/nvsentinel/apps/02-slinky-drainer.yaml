@@ -400,7 +400,7 @@ spec:
       type: string
       required: true
       # renovate: datasource=github-releases depName=NVIDIA/NVSentinel
-      defaultValue: v1.33.0
+      defaultValue: v1.37.0
     - variable: slinkyNamespace
       label: Slinky Namespace
       description: Namespace of the Slurm worker pods, slurm in a default Slinky install. On a drained node the

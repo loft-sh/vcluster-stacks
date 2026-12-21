@@ -48,7 +48,7 @@ spec:
       type: string
       required: true
       # renovate: datasource=github-releases depName=NVIDIA/NVSentinel
-      defaultValue: v1.33.0
+      defaultValue: v1.37.0
     - variable: repoURL
       label: Chart Repository URL
       description: Helm chart repository URL for the nvsentinel chart. Change it to use a mirror or private registry.
