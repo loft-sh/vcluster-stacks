@@ -168,8 +168,34 @@ def validate(root):
     return records, checks
 
 
-def server_validate(records):
+def minimum_platform_version(path):
+    """Return the version in the integration's min-platform-version file, if it has one."""
+    for parent in path.parents:
+        candidate = parent / "min-platform-version"
+        if candidate.is_file():
+            return candidate.read_text().strip()
+        if parent.parent.name in ("certified-stacks", "community-stacks"):
+            break
+    return None
+
+
+def release(version):
+    match = re.match(r"v?(\d+)\.(\d+)\.(\d+)", version)
+    return tuple(map(int, match.groups())) if match else None
+
+
+def server_validate(records, platform_version=""):
+    # An unset or non-numeric version, such as "latest", validates everything.
+    installed = release(platform_version)
     for path, document in records:
+        minimum = minimum_platform_version(path)
+        if installed and minimum:
+            required = release(minimum)
+            if required is None:
+                raise ValueError(f"{path}: invalid min-platform-version {minimum!r}")
+            if installed < required:
+                print(f"Skip {path}: needs Platform {minimum}, validating against {platform_version}", flush=True)
+                continue
         print(f"Validate {path}: {document['kind']} {document['metadata']['name']}", flush=True)
         # Submit documents separately: mixed files can include plain Kubernetes resources
         # that the Platform management API does not serve. No changes are persisted.
@@ -192,7 +218,7 @@ def main():
                 print(f"Run {path.relative_to(ROOT)}", flush=True)
                 subprocess.run(["bash", str(path)], cwd=ROOT, check=True)
         if args.server:
-            server_validate(records)
+            server_validate(records, os.environ.get("PLATFORM_VERSION", ""))
     except (ValueError, OSError, yaml.YAMLError, subprocess.CalledProcessError) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

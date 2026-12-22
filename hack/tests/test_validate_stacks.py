@@ -143,6 +143,17 @@ class StackValidationTests(unittest.TestCase):
             self.assertIn("--validate=strict", call.args[0])
             self.assertNotIn("kind: ConfigMap", call.kwargs["input"])
 
+    def test_server_validation_skips_stacks_that_need_a_newer_platform(self):
+        directory = self.integration()
+        self.integration("unrestricted")
+        (directory / "min-platform-version").write_text("5.1.0\n")
+        records, _ = validator.validate(self.root)
+        for version, calls in (("4.12.7", 2), ("v5.0.9", 2), ("5.1.0", 4), ("v5.10.0", 4), ("latest", 4), ("", 4)):
+            with self.subTest(version=version), patch.object(validator.subprocess, "run") as run, \
+                    patch("sys.stdout", new_callable=io.StringIO):
+                validator.server_validate(records, version)
+                self.assertEqual(run.call_count, calls)
+
     def test_single_file_starter_must_match_split_resources(self):
         self.integration()
         starter = self.root / "templates/stack"

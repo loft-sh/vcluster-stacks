@@ -24,6 +24,7 @@ certification requirements.
 | [Saturn Cloud Enterprise](certified-stacks/saturn/) | One installation per cluster or control plane cluster | Saturn Cloud Helm operator and Enterprise components |
 | [NVIDIA NVKE management plane](certified-stacks/nvidia-nvke-mgmt/) | One installation per cluster, from an NVKR release | Release verification and NVKE management services |
 | [NVIDIA NVSentinel](certified-stacks/nvsentinel/) | One installation per cluster that runs the NVIDIA GPU Operator | GPU health monitoring, fault quarantine, and optional drain and remediation |
+| [Fleet Observability](certified-stacks/fleet-observability/) | One installation on the control plane cluster that runs Platform and one per cluster; needs Platform 5.1.0 or later | Prometheus, Grafana, metrics collectors, and optional GPU monitoring and health checks |
 
 **Community Stacks** are contributions from community members, partners, and
 vCluster Labs. They are installed manually and do not carry formal vCluster

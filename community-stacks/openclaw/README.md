@@ -329,9 +329,9 @@ instance.
 | `requireCpuNode` | Scheduling | boolean | `false` | Schedule OpenClaw only on nodes without `nvidia.com/gpu.present=true`. |
 | `runtimeClassName` | Scheduling | string | empty | RuntimeClass of the vLLM pod, for example `nvidia`. |
 | `vllmImage` | Versions | string | `vllm/vllm-openai:v0.34.0` | vLLM image. |
-| `openclawImage` | Versions | string | `ghcr.io/openclaw/openclaw:2026.11.5` | OpenClaw image. |
+| `openclawImage` | Versions | string | `ghcr.io/openclaw/openclaw:2026.12.17` | OpenClaw image. |
 | `proxyImage` | Versions | string | `nginxinc/nginx-unprivileged:1.31-alpine` | Sidecar image for nodeport and ingress mode. |
-| `losslessClawVersion` | Versions | string | `1.2.0` | npm version of `@martian-engineering/lossless-claw`. |
+| `losslessClawVersion` | Versions | string | `1.3.0` | npm version of `@martian-engineering/lossless-claw`. |
 
 </details>
 

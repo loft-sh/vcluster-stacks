@@ -1,0 +1,25 @@
+# Templates that a StackTemplate references but this repository does not contain.
+- path: certified-stacks/fleet-observability/stacktemplate-cluster.yaml
+  kind: ArgoCDApplicationTemplate
+  name: cluster-collector
+  instructions: "certified-stacks/fleet-observability/README.md#architecture: bundled with Platform"
+- path: certified-stacks/fleet-observability/stacktemplate-gpu-cluster.yaml
+  kind: ArgoCDApplicationTemplate
+  name: cluster-collector
+  instructions: "certified-stacks/fleet-observability/README.md#architecture: bundled with Platform"
+- path: certified-stacks/fleet-observability/stacktemplate-gpu-cluster.yaml
+  kind: ArgoCDApplicationTemplate
+  name: nvidia-gpu-operator
+  instructions: "certified-stacks/fleet-observability/README.md#architecture: bundled with Platform"
+- path: certified-stacks/fleet-observability/stacktemplate-gpu-cluster.yaml
+  kind: ArgoCDApplicationTemplate
+  name: fleet-intelligence-agent
+  instructions: "certified-stacks/fleet-observability/README.md#architecture: bundled with Platform"
+- path: certified-stacks/fleet-observability/stacktemplate-host.yaml
+  kind: ArgoCDApplicationTemplate
+  name: fleet-observability-prometheus
+  instructions: "certified-stacks/fleet-observability/README.md#architecture: bundled with Platform"
+- path: certified-stacks/fleet-observability/stacktemplate-host.yaml
+  kind: ArgoCDApplicationTemplate
+  name: fleet-observability-grafana
+  instructions: "certified-stacks/fleet-observability/README.md#architecture: bundled with Platform"
