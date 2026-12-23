@@ -1,0 +1,31 @@
+# Installs the Stealthium agent into an existing tenant cluster with private nodes. Apply it in
+# the project namespace that owns the tenant cluster, for example
+# `kubectl apply -n p-default -f example/stackinstance.yaml`.
+#
+# spec.owner is required and, like spec.destination, immutable: to move the Stack, delete and
+# recreate it. In a project owned by a Tenant (vCluster Platform 5.0 and later), set spec.owner
+# to a user or team that belongs to that Tenant.
+#
+# Replace the three REPLACE_ME values. Do not commit a filled copy.
+apiVersion: management.loft.sh/v1
+kind: StackInstance
+metadata:
+  name: stealthium-agent
+  labels:
+    app.kubernetes.io/part-of: stealthium-agent-stack
+spec:
+  displayName: Stealthium GPU security agent
+  owner:
+    user: admin
+  destination:
+    virtualCluster:
+      name: my-tenant-cluster
+  templateRef:
+    name: stealthium-agent
+  parameters:
+    registryUsername: REPLACE_ME
+    registryPassword: REPLACE_ME
+    apiKey: REPLACE_ME
+    # Leave empty to install on every node, or name the label your GPU NodeProfile stamps.
+    nodeSelector: ""
+  prunePolicy: Prune

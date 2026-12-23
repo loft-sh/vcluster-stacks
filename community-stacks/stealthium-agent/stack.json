@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "name": "stealthium-agent",
+  "displayName": "Stealthium GPU security agent",
+  "description": "This Stack installs the Stealthium GPU security and observability agent on the nodes of a tenant cluster or a connected cluster, once per node, so every tenant scheduled on a GPU node is covered.",
+  "author": "Stealthium",
+  "icon": "icon.svg",
+  "readme": "README.md",
+  "platformVersion": ">=5.0.1",
+  "members": [
+    "stacktemplate.yaml",
+    "apps/*.yaml"
+  ]
+}

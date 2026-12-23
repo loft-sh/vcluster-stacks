@@ -1,0 +1,91 @@
+# Installs the Stealthium agent Helm chart from Stealthium's registry into the destination
+# cluster. The chart is private: the same registry credentials that pull the image also pull
+# the chart, and the Platform controller pulls the chart, so they are passed here as well.
+#
+# The chart version is not pinned. Stealthium publishes the agent as a rolling release and
+# each Platform reconciliation takes the newest chart.
+#
+# The agent is a DaemonSet. By default it runs on every node of the destination. nodeSelector
+# restricts it to the nodes whose labels match, which is how a NodeProfile that marks GPU nodes
+# is honoured. agentValues is laid over the defaults below, one top-level key at a time, for anything else the chart
+# exposes.
+apiVersion: management.loft.sh/v1
+kind: App
+metadata:
+  name: stealthium-agent-daemonset
+  labels:
+    app.kubernetes.io/part-of: stealthium-agent-stack
+spec:
+  displayName: Stealthium agent
+  description: Installs the Stealthium GPU security and observability agent on every node, or on the nodes a selector picks, from its Helm chart.
+  defaultNamespace: stealthium
+  wait: true
+  timeout: 10m0s
+  config:
+    chart:
+      name: stealthium-agent
+      repoURL: oci://registry.backend.stealthium.io/stealthium/release
+      # The chart is pulled by the Platform controller, not the kubelet, and the controller does
+      # not fill chart credentials from parameters. They come from a ProjectSecret in the same
+      # project as the StackInstance; see the README. imagePullSecrets in the values below covers
+      # the image pull, which is a separate pull by a separate actor.
+      usernameRef:
+        projectSecretRef:
+          project: default
+          name: stealthium-registry
+          key: username
+      passwordRef:
+        projectSecretRef:
+          project: default
+          name: stealthium-registry
+          key: password
+    values: |-
+      {{- /* Defaults the Stack relies on, then the caller's agentValues laid over them. */ -}}
+      {{- $values := fromYaml (.Values.agentValues | default "") -}}
+      {{- if hasKey $values "Error" -}}
+      {{- fail (printf "agentValues is not valid YAML: %s" (get $values "Error")) -}}
+      {{- end -}}
+      {{- $gpu := dict "enabled" true "gpuNodesOnly" false -}}
+      {{- if .Values.nodeSelector -}}
+      {{- /* nodeSelector is comma-separated key=value labels. The chart's own default selector
+             is a GKE-only label that matches nothing elsewhere, so it is removed. */ -}}
+      {{- $selector := dict "cloud.google.com/gke-accelerator" nil -}}
+      {{- range splitList "," .Values.nodeSelector -}}
+      {{- if trim . -}}
+      {{- $kv := splitn "=" 2 (trim .) -}}
+      {{- $_ := set $selector $kv._0 ($kv._1 | default "") -}}
+      {{- end -}}
+      {{- end -}}
+      {{- $_ := set $gpu "gpuNodesOnly" true -}}
+      {{- $_ := set $gpu "nodeSelector" $selector -}}
+      {{- end -}}
+      {{- $defaults := dict
+            "rbac" (dict "create" true)
+            "gpu" $gpu
+            "stealthium" (dict "existingSecret" "stealthium-api-key" "existingSecretKey" "STEALTHIUM_API_KEY")
+            "imagePullSecrets" (list (dict "name" "stealthium-registry")) -}}
+      {{- /* No merge: the Platform's template functions do not include it. A top-level key in
+           agentValues replaces the whole default under that key. */ -}}
+      {{- range $k, $v := $values -}}
+      {{- $_ := set $defaults $k $v -}}
+      {{- end -}}
+      {{ toYaml $defaults }}
+  parameters:
+    - variable: registryUsername
+      label: Registry username
+      description: The robot account Stealthium issued for registry.backend.stealthium.io.
+      type: string
+      required: true
+    - variable: registryPassword
+      label: Registry password
+      description: The robot account's token.
+      type: password
+      required: true
+    - variable: nodeSelector
+      label: Node selector
+      description: Optional. Comma-separated key=value node labels, for example workload.vcluster.com/class=gpu. Empty installs the agent on every node.
+      type: string
+    - variable: agentValues
+      label: Agent chart values
+      description: Optional. Stealthium agent Helm chart values as YAML. Each top-level key you set replaces the Stack's default for that key.
+      type: multiline
