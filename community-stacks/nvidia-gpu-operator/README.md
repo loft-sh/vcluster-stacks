@@ -56,7 +56,7 @@ mode from `discover`'s outputs. The diagram leaves those edges out.
 
 | Task | Type | Template | `dependsOn` | Timeout | Function |
 | --- | --- | --- | --- | --- | --- |
-| `discover` | `app` | `nvidia-gpu-operator-discover` | none | `6m0s` | Resolves `gpuDriverMode` to `device-plugin` or `dra` and publishes the names that mode uses. |
+| `discover` | `app` | `nvidia-gpu-operator-discover` | none | `28m0s` | Resolves `gpuDriverMode` to `device-plugin` or `dra` and publishes the names that mode uses. |
 | `gpu-operator` | `argoCDApplication` | `nvidia-gpu-operator-gpu-operator` | `discover` | `45m0s` | Installs the GPU Operator in the resolved mode. Controllers run on the CPU pool and node agents on the GPU pool. |
 | `gpuready` | `app` | `nvidia-gpu-operator-gate` | `discover`, `gpu-operator` | `28m0s` | Gate. Waits until `minGPUs` GPUs are available, then marks ConfigMap `gpu-stack-contract` ready. |
 | `dcgmready` | `app` | `nvidia-gpu-operator-gate` | `discover`, `gpuready` | `15m0s` | Gate. Waits for the DCGM DaemonSet (`nvidia-dcgm`, or `nvidia-dcgm-dra` with DRA) to finish rolling out on every GPU node. Publishes nothing. |
@@ -185,6 +185,12 @@ App tasks behave differently from Argo CD tasks in two ways:
   `timeout` is `25m`, `gpuready` gives its Job a 1380 second deadline, and the task timeout of
   `28m0s` sits above both. The Job deadline fires first, so a stuck gate fails with a reason in
   its log.
+- **Workers that are still joining.** A Stack installed together with a new cluster starts
+  before any worker has joined. `discover` runs on a CPU worker, so its Job is Pending until one
+  is Ready, for up to 24 minutes. Its App `timeout` is `25m` and its task timeout `28m0s`, like
+  the gate's. On a cluster that already has its workers, `discover` finishes in seconds. A
+  StackInstance cannot change these limits. If the workers need longer, the task fails: install
+  the Stack once the cluster has its workers, or see [Retry a stack](https://www.vcluster.com/docs/platform/next/troubleshoot/stacks#retry-a-stack).
 
 ### Node placement
 
@@ -567,6 +573,8 @@ kubectl delete apps,argocdapplicationtemplates,stacktemplates,virtualclustertemp
 - The `gpuready` gate has a 1380 second budget, because Platform App deploys stop at 30 minutes.
   The slowest measured run, with an in-cluster driver build, passed the gate 9m21s after the GPU
   node joined. A driver build slower than about 23 minutes fails the gate.
+- `discover` waits 24 minutes for the first CPU worker to join, for the same reason. CPU workers
+  that take longer fail the task.
 - The gates are one-shot. If the GPU degrades later, the gate does not notice. Ongoing health is
   a monitoring concern.
 - The contract namespace `gpu-stack` is fixed in the templates.
@@ -583,8 +591,10 @@ kubectl delete apps,argocdapplicationtemplates,stacktemplates,virtualclustertemp
 ## Troubleshooting
 
 - **GPU Operator controller, `discover` or a gate Job Pending.** No CPU worker matches the CPU
-  node selector: the `cpuNodePool` label, or `cpuNodeSelector` when set. These pods cannot use the
-  GPU pool.
+  node selector yet: the `cpuNodePool` label, or `cpuNodeSelector` when set. These pods cannot use
+  the GPU pool. On a new cluster that is expected until the first CPU worker joins, and `discover`
+  waits 24 minutes for it. A selector that matches no node fails `discover` only after those 24
+  minutes.
 - **`gpuready` counts 0 GPUs, or the NFD workers schedule nowhere.**
   No GPU worker matches the GPU node selector: `workload.example.com/pool=gpu-compute`, or
   `gpuNodeSelector` when set. `kubectl get nodes -l <selector>` shows what matches.

@@ -30,6 +30,12 @@
 # upgrade with unchanged settings keeps the decision. A changed setting names a new Job, which
 # decides again.
 #
+# The Job runs on the CPU node selector, so on a cluster whose workers are still joining, its pod
+# is Pending until the first CPU worker is Ready. activeDeadlineSeconds counts that wait, so it is
+# the budget for the worker to join, not for the checks, which take seconds: 1440 gives the worker
+# 24 minutes, the budget the gpuready gate gives a GPU worker. It stays below the App timeout, so
+# the Job has stopped by the time the deploy gives up.
+#
 # Stack-driven AppInstances do not apply App parameter defaults. Every value is guarded with `default`.
 apiVersion: management.loft.sh/v1
 kind: App
@@ -46,7 +52,7 @@ spec:
   # Stack outputs can be read only from a namespace a task deploys into.
   defaultNamespace: nvsentinel-stack
   wait: true
-  timeout: 5m
+  timeout: 25m
   config:
     manifests: |-
       {{- define "discover.labels" -}}
@@ -317,7 +323,8 @@ spec:
           {{- include "discover.labels" . | nindent 4 }}
       spec:
         backoffLimit: 1
-        activeDeadlineSeconds: 240
+        # Includes the time the pod is Pending while the first CPU worker joins. See the top of this file.
+        activeDeadlineSeconds: 1440
         template:
           metadata:
             labels:

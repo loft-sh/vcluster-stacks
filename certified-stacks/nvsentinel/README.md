@@ -56,7 +56,7 @@ mode from `discover`'s outputs. The diagram leaves those edges out.
 
 | Task | Type | Template | `dependsOn` | Timeout | Function |
 | --- | --- | --- | --- | --- | --- |
-| `discover` | `app` | `nvsentinel-discover` | none | `6m0s` | Resolves `gpuDriverMode` to `device-plugin` or `dra` and publishes the DCGM names that mode uses. Checks the node selectors. |
+| `discover` | `app` | `nvsentinel-discover` | none | `28m0s` | Resolves `gpuDriverMode` to `device-plugin` or `dra` and publishes the DCGM names that mode uses. Checks the node selectors. |
 | `gpuready` | `app` | `nvsentinel-gate` | `discover` | `28m0s` | Gate. Waits until one GPU is available on the GPU node selector. |
 | `dcgmready` | `app` | `nvsentinel-gate` | `discover`, `gpuready` | `15m0s` | Gate. Waits for the DCGM DaemonSet (`nvidia-dcgm`, or `nvidia-dcgm-dra` with DRA) to finish rolling out on every GPU node. |
 | `slinky-drainer` | `app` | `nvsentinel-slinky-drainer` | `discover`, `gpuready` | `12m0s` | Deploys NVSentinel's Slinky drainer. Renders nothing unless `cordon`, `drain` and `slinkyDrain` are all on. |
@@ -122,6 +122,21 @@ On a cluster where the GPU Operator is already healthy, both gates pass on their
 
 The gate App is a copy of the [NVIDIA GPU Operator Stack's gate](../../community-stacks/nvidia-gpu-operator/apps/02-gate.yaml)
 under this Stack's names, so either Stack installs without the other.
+
+### Workers that are still joining
+
+A Stack installed together with a new cluster starts before any worker has joined. It waits for
+the workers:
+
+- `discover` runs on a CPU worker. Until one is Ready, its Job is Pending, for up to 24 minutes.
+- `gpuready` then waits up to 23 minutes for a GPU on a GPU worker.
+
+On a cluster that already has its workers, `discover` finishes in seconds.
+
+A StackInstance cannot change these limits. A task's `timeout` is fixed in the StackTemplate,
+and the Platform stops any App deploy after 30 minutes, so one task cannot wait longer than
+that. If the workers need longer, the task fails. Install the Stack once the cluster has its
+workers, or see [Retry a stack](https://www.vcluster.com/docs/platform/next/troubleshoot/stacks#retry-a-stack).
 
 ### Node placement
 
@@ -645,6 +660,8 @@ kubectl delete apps,argocdapplicationtemplates,stacktemplates -l app.kubernetes.
   ServiceMonitor creation is disabled.
 - cert-manager is a prerequisite for the default configuration, not part of the Stack. So is the
   Slinky Slurm operator for `slinkyDrain`.
+- `discover` waits 24 minutes for the first CPU worker and `gpuready` 23 minutes for a GPU. The
+  limits are fixed. See [Workers that are still joining](#workers-that-are-still-joining).
 - The Slinky drainer's manifests are a copy of upstream's. A `version` bump needs them re-synced
   from that release's `plugins/slinky-drainer/config`.
 - The Slinky drainer's `--drain-timeout` is not enforced upstream in v1.32.0, and the node drainer
@@ -697,7 +714,10 @@ kubectl delete apps,argocdapplicationtemplates,stacktemplates -l app.kubernetes.
 - **`discover` failed with "no node matching the CPU node selector".** The new selector would
   leave a volume in `nvsentinel`, MongoDB's, with no node to run on. See
   [Change the CPU node selector](#change-the-cpu-node-selector).
-- **`discover` or a gate Job Pending.** No CPU worker matches `cpuNodeSelector`.
+- **`discover` or a gate Job Pending.** No CPU worker matches `cpuNodeSelector` yet. On a new
+  cluster that is expected until the first CPU worker joins, and `discover` waits 24 minutes for
+  it. `kubectl get nodes -l <selector>` shows what matches. A selector that matches no node fails
+  `discover` only after those 24 minutes.
 - **`gpuready` stuck Progressing or failed.** Read the gate log,
   `kubectl -n nvsentinel-stack logs -l app.kubernetes.io/component=gpuready --tail=-1`. A count of
   0 means no GPU is available on the GPU node selector: `kubectl get nodes -l <selector>` shows

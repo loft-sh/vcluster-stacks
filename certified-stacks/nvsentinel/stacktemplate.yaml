@@ -34,6 +34,8 @@
 #
 # Timeouts: every App `timeout` stays below the Platform per-deploy cap of 30m, and each task
 # timeout exceeds its App timeout, so the task timeout is the reporting path for a stuck step.
+# discover is the first task, so with a new cluster it starts before any worker has joined. Its
+# timeout covers that wait, not the checks: see apps/00-discover.yaml.
 # Write durations with seconds (15m0s): metav1.Duration normalizes on write, and a GitOps copy
 # written as 15m drifts forever.
 #
@@ -270,7 +272,7 @@ spec:
     # place the rest of the graph learns the mode; the DCGM names come with it so no task repeats
     # the mapping.
     - name: discover
-      timeout: 6m0s
+      timeout: 28m0s
       app:
         templateRef:
           name: nvsentinel-discover
