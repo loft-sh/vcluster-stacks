@@ -49,6 +49,9 @@ GATE = f"{PREFIX}-gate"
 DISCOVER = f"{PREFIX}-discover"
 # The Platform caps every App deploy (helm --wait) at 30 minutes.
 APP_DEPLOY_CAP = 30 * 60
+# A Stack installed with a new cluster starts before any worker has joined. The first task's Job is
+# Pending until one does, and bare metal takes longer than the 4 minutes that Job once had.
+NODE_JOIN_BUDGET = 20 * 60
 # Stands in for the image the Platform injects as .Values.__image__.
 PLATFORM_IMAGE = "ghcr.io/loft-sh/vcluster-platform:test"
 TYPES = {"string", "multiline", "boolean", "number", "password", None}
@@ -489,7 +492,8 @@ for variant, overrides in VARIANTS.items():
 
         if app["kind"] == "App":
             app_spec = app["doc"]["spec"]
-            limit = short_duration(app_spec.get("timeout", ""), rel(app["path"])) or 0
+            app_timeout = short_duration(app_spec.get("timeout", ""), rel(app["path"])) or 0
+            limit = app_timeout
             if "timeoutSeconds" in passed:
                 # The gate Job's own deadline, below the App timeout, is the reporting path.
                 limit = min(limit, int(passed["timeoutSeconds"]) + 60)
@@ -513,6 +517,14 @@ for variant, overrides in VARIANTS.items():
                     fail(f"{where}: the Job does not run the Platform image")
                 if pod.get("nodeSelector") != cpu_sel:
                     fail(f"{where}: Job nodeSelector {pod.get('nodeSelector')} is not the CPU node selector {cpu_sel}")
+                # activeDeadlineSeconds also counts the time the pod is Pending for want of a CPU
+                # worker. The Job has to stop before the deploy gives up on it.
+                deadline = job["spec"].get("activeDeadlineSeconds")
+                if not isinstance(deadline, int) or not 0 < deadline < app_timeout:
+                    fail(f"{where}: Job activeDeadlineSeconds {deadline!r} must be set and below the App timeout ({app_timeout}s)")
+                elif not task.get("dependsOn") and deadline < NODE_JOIN_BUDGET:
+                    fail(f"{where}: Job activeDeadlineSeconds {deadline} is below {NODE_JOIN_BUDGET}s. No task runs before this one, "
+                         "so with a new cluster its pod is Pending until the first CPU worker joins")
         else:
             spec_r = render(app["doc"]["spec"]["template"], {**defaults(app["params"]), **passed}, f"{ref} for {where}")
             if not spec_r:
