@@ -12,12 +12,13 @@
 # bump, then update the tag below, which the checks compare with the `version` default. The image is
 # published by the same release pipeline, so one version pins both.
 #
-# manifests copied from: v1.33.0
+# manifests copied from: v1.38.0
 #
-# One deliberate difference from upstream, to keep on a re-sync: upstream grants the controller its
-# pod permissions cluster-wide. It only reads and deletes pods in slinkyNamespace, so here they are
-# a Role in that namespace. Upstream tracks the same change in
-# https://github.com/NVIDIA/NVSentinel/issues/2485. The namespace must exist, or the release fails.
+# One deliberate difference from upstream, to keep on a re-sync: slinkyNamespace sets the namespace of
+# the slinky-drainer-pods Role and RoleBinding and the --slinky-namespace flag directly. Upstream sets
+# all three with a kustomize replacement, the flag through a SLINKY_NAMESPACE variable. As upstream,
+# the controller gets pod permissions only in that namespace. The namespace must exist, or the release
+# fails.
 #
 # Rendered empty unless `enabled` is "true", so the Stack can always run this task. The Stack
 # passes enabled=true only with cordon, drain and slinkyDrain all on, and the nvsentinel
@@ -243,7 +244,7 @@ spec:
           name: slinky-drainer
           namespace: {{ .Release.Namespace }}
       ---
-      # Pods only in the Slinky namespace, where upstream's ClusterRole grants them cluster-wide.
+      # Pods only in the Slinky namespace, as upstream. It must be the namespace in --slinky-namespace.
       apiVersion: rbac.authorization.k8s.io/v1
       kind: Role
       metadata:
@@ -400,7 +401,7 @@ spec:
       type: string
       required: true
       # renovate: datasource=github-releases depName=NVIDIA/NVSentinel
-      defaultValue: v1.33.0
+      defaultValue: v1.38.0
     - variable: slinkyNamespace
       label: Slinky Namespace
       description: Namespace of the Slurm worker pods, slurm in a default Slinky install. On a drained node the
